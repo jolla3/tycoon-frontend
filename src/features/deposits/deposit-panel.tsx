@@ -20,6 +20,7 @@ import { useSession } from '@/features/auth/session-context';
 import { permissions } from '@/lib/permissions/permissions';
 import { useConnectivity } from '@/lib/sync/connectivity';
 import { UNAVAILABLE } from '@/lib/formatting/currency';
+import { ConfirmDialog } from '@/components/feedback/confirm-dialog';
 
 function kesToCents(value: string): number | null {
   const n = Number(value);
@@ -55,6 +56,7 @@ export function TenantDepositPanel({ tenantId }: { tenantId: string }) {
   const [conflict, setConflict] = useState<DepositConflict | null>(null);
   const [selectedTenancyId, setSelectedTenancyId] = useState<string | null>(null);
   const [choices, setChoices] = useState<EligibleTenancy[]>([]);
+  const [confirmSettleOpen, setConfirmSettleOpen] = useState(false);
   const payKey = useActionKey();
   const deductKey = useActionKey();
 
@@ -233,14 +235,25 @@ export function TenantDepositPanel({ tenantId }: { tenantId: string }) {
             variant="contained"
             color="secondary"
             disabled={!canReach || busy || !dep}
-            onClick={() => {
-              if (window.confirm('Mark this deposit settled? This only updates the deposit record. It does not pay a refund, record a deduction, or move the tenant out.')) settleMut.mutate();
-            }}
+            onClick={() => setConfirmSettleOpen(true)}
           >
             Mark deposit settled
           </Button>
         </Stack>
       ) : null}
+      <ConfirmDialog
+        open={confirmSettleOpen}
+        title="Mark deposit settled?"
+        description="This only updates the deposit record. It does not pay a refund, record a deduction, or move the tenant out."
+        confirmLabel="Mark deposit settled"
+        color="secondary"
+        confirming={settleMut.isPending}
+        onConfirm={() => {
+          setConfirmSettleOpen(false);
+          settleMut.mutate();
+        }}
+        onClose={() => setConfirmSettleOpen(false)}
+      />
     </Card>
   );
 }

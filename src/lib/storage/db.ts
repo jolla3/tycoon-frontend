@@ -18,19 +18,38 @@ export interface CacheRecord {
   cachedAt: string;
 }
 
+/** The ONLY operations permitted to queue while offline. */
+export type SyncOperation = 'update-profile' | 'capture-utility-reading';
+
+export type SyncQueueStatus =
+  | 'pending'
+  | 'syncing'
+  | 'succeeded'
+  | 'failed'
+  | 'permanently-failed'
+  | 'conflict';
+
 export interface SyncQueueItem {
   id: string;
   /** Idempotency / dedupe key for this logical operation (stable across retries). */
   operationId: string;
   /** Identity that enqueued this item — discarded when another user logs in. */
   identityKey?: string;
-  operation: 'update-profile'; // extend as more safe offline writes are added — never financial
+  /** Original account and estate context captured at enqueue time (never changed by retry). */
+  userId?: string | null;
+  estateId?: string | null;
+  operation: SyncOperation;
   entity: string;
   payload: unknown;
+  /** When the user actually performed the action (not when a retry happens). */
+  occurredAt: string;
   createdAt: string;
-  status: 'pending' | 'syncing' | 'failed' | 'permanently-failed';
+  lastAttemptAt?: string;
+  completedAt?: string;
+  status: SyncQueueStatus;
   attempts: number;
   lastError?: string;
+  conflictReason?: string;
   /** Earliest time this item may be auto-retried (exponential backoff). */
   nextAttemptAt?: string;
 }

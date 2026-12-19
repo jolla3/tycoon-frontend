@@ -3,22 +3,37 @@
 // This is the ONE theme for the application (section 4/69 of the frontend
 // spec). Do not create a second theme, a second palette, or per-page color
 // overrides — extend this file instead.
+//
+// Tycoon V2 Batch 0 contrast pass (measured WCAG AA):
+// - white on #00B4D8 = 2.46:1 and on #0096C7 = 3.39:1 fail for normal text.
+//   Filled primary controls use #006494 (white 6.46:1, on #F4F6F8 5.96:1);
+//   brand cyan remains a light/decorative accent only.
+// - status text colors: success #15803D (4.63:1 on canvas), warning #B45309
+//   (4.64:1), error #B91C1C (5.97:1), info #0369A1 (5.48:1).
 
 import { createTheme } from '@mui/material/styles';
+
+export const statusColors = {
+  success: '#15803D',
+  warning: '#B45309',
+  error: '#B91C1C',
+  info: '#0369A1',
+} as const;
 
 const theme = createTheme({
   palette: {
     mode: 'light', // primary environment is ALWAYS light — see section 5/74
     primary: {
-      main: '#00B4D8',
-      light: '#48CAE4',
-      dark: '#0096C7',
+      main: '#006494',
+      light: '#00B4D8',
+      dark: '#023E8A',
       contrastText: '#ffffff',
     },
     secondary: {
       main: '#023E8A',
-      light: '#0077B6',
+      light: '#005F92',
       dark: '#03045E',
+      contrastText: '#ffffff',
     },
     background: {
       default: '#F4F6F8',
@@ -28,49 +43,137 @@ const theme = createTheme({
       primary: '#1A202C',
       secondary: '#4A5568',
     },
-    success: { main: '#22C55E' },
-    warning: { main: '#F59E0B' },
-    error: { main: '#EF4444' },
+    success: { main: statusColors.success, contrastText: '#ffffff' },
+    warning: { main: statusColors.warning, contrastText: '#ffffff' },
+    error: { main: statusColors.error, contrastText: '#ffffff' },
+    info: { main: statusColors.info, contrastText: '#ffffff' },
     divider: '#E2E8F0',
   },
   typography: {
     fontFamily: '"IBM Plex Sans", sans-serif',
-    h1: { fontFamily: '"IBM Plex Mono", monospace', fontWeight: 600 },
-    h2: { fontFamily: '"IBM Plex Mono", monospace', fontWeight: 600 },
-    h3: { fontFamily: '"IBM Plex Mono", monospace', fontWeight: 600 },
-    h4: { fontFamily: '"IBM Plex Mono", monospace', fontWeight: 500 },
-    h5: { fontFamily: '"IBM Plex Mono", monospace', fontWeight: 500 },
-    h6: { fontFamily: '"IBM Plex Mono", monospace', fontWeight: 500 },
-    button: { fontFamily: '"IBM Plex Sans", sans-serif', fontWeight: 600, letterSpacing: '0.05em', textTransform: 'none' },
+    h1: { fontFamily: '"IBM Plex Sans", sans-serif', fontWeight: 600, lineHeight: 1.2 },
+    h2: { fontFamily: '"IBM Plex Sans", sans-serif', fontWeight: 600, lineHeight: 1.25 },
+    h3: { fontFamily: '"IBM Plex Sans", sans-serif', fontWeight: 600, lineHeight: 1.3 },
+    h4: { fontFamily: '"IBM Plex Sans", sans-serif', fontWeight: 600, lineHeight: 1.3 },
+    h5: { fontFamily: '"IBM Plex Sans", sans-serif', fontWeight: 600, lineHeight: 1.35 },
+    h6: { fontFamily: '"IBM Plex Sans", sans-serif', fontWeight: 600, lineHeight: 1.35 },
+    subtitle1: { fontWeight: 600 },
+    subtitle2: { fontWeight: 600 },
+    button: { fontFamily: '"IBM Plex Sans", sans-serif', fontWeight: 600, letterSpacing: '0.02em', textTransform: 'none' },
   },
-  shape: { borderRadius: 4 },
+  shape: { borderRadius: 8 },
   components: {
     MuiButton: {
+      defaultProps: { disableElevation: true },
       styleOverrides: {
-        root: { borderRadius: 2, padding: '10px 24px', fontSize: '0.875rem' },
+        root: {
+          borderRadius: 8,
+          padding: '8px 16px',
+          fontSize: '0.8125rem',
+          letterSpacing: '0.01em',
+          whiteSpace: 'nowrap',
+        },
+        sizeSmall: { padding: '6px 12px' },
+        outlined: {
+          borderColor: '#CBD5E1',
+          '&:hover': { borderColor: '#006494', backgroundColor: 'rgba(0, 100, 148, 0.04)' },
+        },
         containedPrimary: {
-          background: 'linear-gradient(135deg, #00B4D8 0%, #0096C7 100%)',
-          '&:hover': { background: 'linear-gradient(135deg, #0096C7 0%, #0077B6 100%)' },
+          background: 'linear-gradient(135deg, #006494 0%, #023E8A 100%)',
+          '&:hover': { background: 'linear-gradient(135deg, #00577F 0%, #023E8A 100%)' },
         },
       },
     },
     MuiCard: {
       styleOverrides: {
-        root: { borderRadius: 6, border: '1px solid #E2E8F0', boxShadow: '0 1px 3px rgba(0,0,0,0.04)' },
+        root: {
+          borderRadius: 12,
+          border: '1px solid #E2E8F0',
+          boxShadow: '0 1px 2px rgba(15, 23, 42, 0.05), 0 4px 12px rgba(15, 23, 42, 0.03)',
+        },
+      },
+    },
+    MuiDialog: {
+      styleOverrides: {
+        paper: { borderRadius: 14, boxShadow: '0 24px 64px rgba(15, 23, 42, 0.18)' },
+      },
+    },
+    MuiDialogTitle: {
+      styleOverrides: { root: { fontWeight: 600, fontSize: '1.0625rem' } },
+    },
+    MuiPopover: {
+      styleOverrides: {
+        paper: { borderRadius: 10, boxShadow: '0 12px 32px rgba(15, 23, 42, 0.14)' },
       },
     },
     MuiTextField: {
       styleOverrides: {
         root: {
           '& .MuiOutlinedInput-root': {
-            borderRadius: 4,
-            '&.Mui-focused .MuiOutlinedInput-notchedOutline': { borderColor: '#00B4D8', borderWidth: 2 },
+            borderRadius: 8,
+            '&.Mui-focused .MuiOutlinedInput-notchedOutline': { borderColor: '#006494', borderWidth: 2 },
           },
         },
       },
     },
+    MuiTabs: {
+      styleOverrides: {
+        root: { minHeight: 44 },
+        indicator: { height: 2, borderRadius: 2 },
+      },
+    },
+    MuiTab: {
+      styleOverrides: {
+        root: {
+          minHeight: 44,
+          minWidth: 0,
+          padding: '10px 14px',
+          fontSize: '0.875rem',
+          fontWeight: 600,
+          letterSpacing: 0,
+          textTransform: 'none',
+          '&.Mui-selected': { color: '#006494' },
+        },
+      },
+    },
     MuiChip: {
-      styleOverrides: { root: { borderRadius: 4, fontFamily: '"IBM Plex Mono", monospace', fontSize: '0.75rem' } },
+      styleOverrides: {
+        root: {
+          borderRadius: 999,
+          fontFamily: '"IBM Plex Sans", sans-serif',
+          fontWeight: 500,
+          fontSize: '0.75rem',
+        },
+        icon: { marginLeft: 6 },
+      },
+    },
+    MuiTableCell: {
+      styleOverrides: {
+        root: {
+          fontVariantNumeric: 'tabular-nums',
+          borderBottom: '1px solid #EEF2F6',
+          paddingTop: 10,
+          paddingBottom: 10,
+        },
+        head: {
+          fontSize: '0.6875rem',
+          fontWeight: 600,
+          letterSpacing: '0.045em',
+          textTransform: 'uppercase',
+          color: '#64748B',
+          backgroundColor: '#F8FAFC',
+          borderBottom: '1px solid #E2E8F0',
+          whiteSpace: 'nowrap',
+        },
+      },
+    },
+    MuiTableRow: {
+      styleOverrides: {
+        root: {
+          '&.MuiTableRow-hover:hover': { backgroundColor: '#F8FAFC' },
+          '&:last-child > td': { borderBottom: 0 },
+        },
+      },
     },
     MuiAppBar: {
       styleOverrides: { root: { backgroundColor: '#FFFFFF', color: '#1A202C', boxShadow: 'none', borderBottom: '1px solid #E2E8F0' } },

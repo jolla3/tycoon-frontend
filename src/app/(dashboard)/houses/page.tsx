@@ -1,9 +1,9 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { openWorkspace } from '@/lib/navigation/workspace';
+import { openWorkspace, readListScopeEstate, setListScopeEstate } from '@/lib/navigation/workspace';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Card,
@@ -12,6 +12,9 @@ import {
   TextField,
   MenuItem,
   Select,
+  FormControl,
+  FormHelperText,
+  InputLabel,
   Alert,
   Dialog,
   DialogTitle,
@@ -29,8 +32,9 @@ import { FreshnessBadge } from '@/components/data-display/freshness-badge';
 import { useCachedQuery } from '@/hooks/use-cached-query';
 import { houseTypesApi } from '@/lib/api/house-types';
 import { estateKeys } from '@/lib/query/keys';
-import { housesApi, type ChargeType } from '@/lib/api/houses';
-import { formatAmount, formatMaybeCents } from '@/lib/formatting/currency';
+import { housesApi, type BillingMethod, type ChargeType } from '@/lib/api/houses';
+import { formatAmount, formatCents, formatMaybeCents } from '@/lib/formatting/currency';
+import { parseMoneyToCents, utilityUnit } from '@/features/utilities/utility-format';
 import { useVisibleEstates } from '@/features/estates/use-visible-estates';
 import { useSession } from '@/features/auth/session-context';
 import { permissions } from '@/lib/permissions/permissions';
@@ -54,6 +58,16 @@ export default function HousesPage() {
   const [billingOpen, setBillingOpen] = useState(false);
   const [houseTypeFilter, setHouseTypeFilter] = useState<string>('');
 
+  // The houses register honors estate-scoped navigation (e.g. Estate → Houses)
+  // by restoring the estate filter from sessionStorage, never from a URL id.
+  useEffect(() => {
+    const scopedEstate = readListScopeEstate();
+    if (scopedEstate) setEstateId(scopedEstate);
+  }, []);
+
+  const isActiveFilter = status === 'active' ? true : status === 'inactive' ? false : undefined;
+  const statusFilter = status === 'occupied' || status === 'vacant' ? status : undefined;
+
   // House types are estate-scoped on the backend, so the filter dropdown only
   // offers types for the selected estate (or all visible estates when none is chosen).
   const { data: houseTypes } = useQuery({
@@ -61,18 +75,42 @@ export default function HousesPage() {
     queryFn: () => houseTypesApi.list({ estateId: estateId || undefined, includeInactive: true }),
   });
 
-  // estateId, status, search and house type are all sent to the server and are
-  // part of the cache key, so a page never mixes results from another filter.
+  // estateId, active state, status, search and house type are all sent to the
+  // server and are part of the cache key, so a page never mixes results from
+  // another filter. Omitting isActive returns active and inactive houses.
   const identity = user ? `${user.clientId}:${user.email}` : 'anon';
   const { data, freshness, cachedAt, isLoading, error } = useCachedQuery(
-    `${identity}:houses:list:${status}:${search}:${houseTypeFilter}:${estateId}`,
-    [...estateKeys.houses(estateId || undefined, { identity, status, search, houseTypeFilter })],
-    () => housesApi.list({ status: status || undefined, search: search || undefined, houseTypeId: houseTypeFilter || undefined, estateId: estateId || undefined })
+    `${identity}:houses:list:${status}:${isActiveFilter ?? 'any'}:${search}:${houseTypeFilter}:${estateId}`,
+    [...estateKeys.houses(estateId || undefined, { identity, status, isActive: isActiveFilter, search, houseTypeFilter })],
+    () => housesApi.list({
+      status: statusFilter,
+      isActive: isActiveFilter,
+      search: search || undefined,
+      houseTypeId: houseTypeFilter || undefined,
+      estateId: estateId || undefined,
+      limit: 100,
+    })
   );
 
   const filteredItems = data?.items ?? [];
+  const totalMatching = data?.pagination.total ?? filteredItems.length;
 
   const canManage = user ? permissions.canManageHouses(user.role) : false;
+  const houseState = (h: House) =>
+    h.occupancyState ?? h.state ?? (!h.isActive ? 'INACTIVE' : h.status === 'occupied' ? 'OCCUPIED' : 'VACANT');
+  const stateLabel = (h: House) => {
+    const state = houseState(h);
+    if (state === 'INACTIVE') return 'Inactive';
+    if (state === 'OCCUPIED') return 'Occupied';
+    if (state === 'VACANT') return 'Vacant';
+    return state;
+  };
+  const stateColor = (h: House): 'success' | 'default' | 'warning' => {
+    const state = houseState(h);
+    if (state === 'OCCUPIED') return 'success';
+    if (state === 'INACTIVE') return 'warning';
+    return 'default';
+  };
 
   const columns: DataTableColumn<House>[] = [
     { key: 'houseNumber', header: 'House', render: (h) => (
@@ -84,7 +122,7 @@ export default function HousesPage() {
     {
       key: 'status',
       header: 'Status',
-      render: (h) => <Chip size="small" label={h.status} color={h.status === 'occupied' ? 'success' : 'default'} variant="outlined" />,
+      render: (h) => <Chip size="small" label={stateLabel(h)} color={stateColor(h)} variant="outlined" />,
     },
   ];
 
@@ -112,7 +150,19 @@ export default function HousesPage() {
             InputProps={{ startAdornment: <Search size={16} style={{ marginRight: 8, opacity: 0.5 }} /> }}
             fullWidth
           />
-          <Select size="small" displayEmpty value={estateId} onChange={(e) => { setEstateId(e.target.value); setHouseTypeFilter(''); }} sx={{ minWidth: 160 }}>
+          <Select
+            size="small"
+            displayEmpty
+            value={estateId}
+            onChange={(e) => {
+              const next = e.target.value;
+              setEstateId(next);
+              setListScopeEstate(next || null);
+              setHouseTypeFilter('');
+            }}
+            inputProps={{ 'aria-label': 'Filter houses by estate' }}
+            sx={{ minWidth: 160 }}
+          >
             <MenuItem value="">All estates</MenuItem>
             {estates?.map((e) => (
               <MenuItem key={e._id} value={e._id}>
@@ -120,12 +170,28 @@ export default function HousesPage() {
               </MenuItem>
             ))}
           </Select>
-          <Select size="small" displayEmpty value={status} onChange={(e) => setStatus(e.target.value)} sx={{ minWidth: 140 }}>
-            <MenuItem value="">Any status</MenuItem>
-            <MenuItem value="occupied">Occupied</MenuItem>
-            <MenuItem value="vacant">Vacant</MenuItem>
+          <Select
+            size="small"
+            displayEmpty
+            value={status}
+            onChange={(e) => setStatus(e.target.value)}
+            inputProps={{ 'aria-label': 'Filter houses by occupancy or active state' }}
+            sx={{ minWidth: 170 }}
+          >
+            <MenuItem value="">All active &amp; inactive</MenuItem>
+            <MenuItem value="active">Active houses</MenuItem>
+            <MenuItem value="occupied">Occupied (active)</MenuItem>
+            <MenuItem value="vacant">Vacant (active)</MenuItem>
+            <MenuItem value="inactive">Inactive only</MenuItem>
           </Select>
-          <Select size="small" displayEmpty value={houseTypeFilter} onChange={(e) => setHouseTypeFilter(e.target.value)} sx={{ minWidth: 160 }}>
+          <Select
+            size="small"
+            displayEmpty
+            value={houseTypeFilter}
+            onChange={(e) => setHouseTypeFilter(e.target.value)}
+            inputProps={{ 'aria-label': 'Filter houses by house type' }}
+            sx={{ minWidth: 160 }}
+          >
             <MenuItem value="">All house types</MenuItem>
             {(houseTypes ?? []).map((ht) => (
               <MenuItem key={ht._id} value={ht._id}>{ht.name}</MenuItem>
@@ -140,6 +206,15 @@ export default function HousesPage() {
             <FreshnessBadge freshness={freshness} cachedAt={cachedAt} />
           </Box>
         )}
+        <Box sx={{ px: 2, pt: 1.5, display: 'flex', justifyContent: 'space-between', gap: 1, flexWrap: 'wrap' }}>
+          <Typography variant="body2" color="text.secondary">
+            {isLoading ? 'Loading houses…' : `${totalMatching} house${totalMatching === 1 ? '' : 's'} match these filters`}
+            {estateId ? ` · ${estates?.find((e) => e._id === estateId)?.name ?? 'Selected estate'}` : ''}
+          </Typography>
+          <Typography variant="caption" color="text.secondary">
+            Register includes active and inactive houses. Inactive houses are excluded from occupancy and billing.
+          </Typography>
+        </Box>
         <DataTable
           columns={columns}
           rows={filteredItems}
@@ -152,12 +227,12 @@ export default function HousesPage() {
           onRowClick={(h) => setSelected(h)}
           renderMobileCard={(h) => (
             <Card variant="outlined" sx={{ p: 2 }} onClick={() => setSelected(h)}>
-              <Stack direction="row" justifyContent="space-between">
+              <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1}>
                 <Typography fontWeight={600}>House {h.houseNumber}</Typography>
-                <Chip size="small" label={h.status} color={h.status === 'occupied' ? 'success' : 'default'} variant="outlined" />
+                <Chip size="small" label={stateLabel(h)} color={stateColor(h)} variant="outlined" />
               </Stack>
               <Typography variant="body2" color="text.secondary">
-                {formatAmount(h.monthlyRent)} / month
+                {formatAmount(h.monthlyRent)} / month{houseState(h) === 'INACTIVE' ? ' · Inactive in inventory' : ''}
               </Typography>
             </Card>
           )}
@@ -170,15 +245,27 @@ export default function HousesPage() {
         title={selected ? `House ${selected.houseNumber}` : ''}
         subtitle={estates?.find((e) => e._id === selected?.estateId)?.name}
         actions={
-          canManage &&
           selected && (
-            <Stack direction="row" spacing={1}>
-              <Button size="small" variant="outlined" onClick={() => setEditOpen(true)}>
-                Edit house
+            <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+              <Button
+                size="small"
+                variant="contained"
+                onClick={() => {
+                  if (selected) openWorkspace('house', selected._id, router);
+                }}
+              >
+                Open workspace
               </Button>
-              <Button size="small" variant="outlined" onClick={() => setBillingOpen(true)}>
-                Billing config
-              </Button>
+              {canManage ? (
+                <>
+                  <Button size="small" variant="outlined" onClick={() => setEditOpen(true)}>
+                    Edit house
+                  </Button>
+                  <Button size="small" variant="outlined" onClick={() => setBillingOpen(true)}>
+                    Billing config
+                  </Button>
+                </>
+              ) : null}
             </Stack>
           )
         }
@@ -186,7 +273,8 @@ export default function HousesPage() {
         {selected && (
           <Stack spacing={2}>
             <DetailRow label="Monthly Rent" value={formatAmount(selected.monthlyRent)} />
-            <DetailRow label="Status" value={selected.status} />
+            <DetailRow label="Occupancy / status" value={stateLabel(selected)} />
+            <DetailRow label="Inventory state" value={selected.isActive === false ? 'Inactive' : 'Active'} />
             <DetailRow label="Due day" value={selected.dueDay ? `Day ${selected.dueDay} of month` : '—'} />
             {selected.paymentReferences && selected.paymentReferences.length > 0 && (
               <DetailRow label="Alternate payment references" value={selected.paymentReferences.join(', ')} />
@@ -465,11 +553,16 @@ function HouseBillingDialog({ open, onClose, house }: { open: boolean; onClose: 
   const connectivity = useConnectivity();
   const canReach = connectivity.state === 'online' || connectivity.state === 'syncing' || connectivity.state === 'sync-error';
   const [chargeType, setChargeType] = useState<ChargeType>('RENT');
+  const [billingMethod, setBillingMethod] = useState<BillingMethod>('FIXED');
+  const [unitLabel, setUnitLabel] = useState('');
   const [amountKes, setAmountKes] = useState('');
   const [dueDay, setDueDay] = useState(house.dueDay ? String(house.dueDay) : '5');
   const [description, setDescription] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
+
+  const utilityCharge = chargeType === 'WATER' || chargeType === 'ELECTRICITY';
+  const effectiveMethod: BillingMethod = utilityCharge ? billingMethod : 'FIXED';
 
   const { data: configs, isLoading, error, refetch } = useQuery({
     queryKey: ['houses', house._id, 'billing-config'],
@@ -479,12 +572,22 @@ function HouseBillingDialog({ open, onClose, house }: { open: boolean; onClose: 
 
   const save = useMutation({
     mutationFn: () => {
-      const amountCents = Math.round(Number(amountKes) * 100);
-      if (!Number.isFinite(amountCents) || amountCents < 0) throw new Error('Enter a valid amount');
+      let amountCents = 0;
+      if (effectiveMethod === 'FIXED') {
+        const parsed = parseMoneyToCents(amountKes, { field: 'Amount' });
+        if (parsed.error || parsed.cents === null) throw new Error(parsed.error ?? 'Enter a valid amount');
+        amountCents = parsed.cents;
+      }
+      const due = dueDay.trim() ? Number(dueDay) : undefined;
+      if (due !== undefined && (!Number.isInteger(due) || due < 1 || due > 31)) {
+        throw new Error('Due day must be a whole number from 1 to 31');
+      }
       return housesApi.upsertBillingConfig(house._id, {
         chargeType,
+        billingMethod: effectiveMethod,
+        unitLabel: effectiveMethod === 'FIXED' ? undefined : unitLabel.trim() || undefined,
         amountCents,
-        dueDay: dueDay ? Number(dueDay) : undefined,
+        dueDay: due,
         description: description || undefined,
         isActive: true,
       });
@@ -527,10 +630,16 @@ function HouseBillingDialog({ open, onClose, house }: { open: boolean; onClose: 
                   <Box>
                     <Typography variant="body2" fontWeight={600}>
                       {c.chargeType}
+                      {c.billingMethod && c.billingMethod !== 'FIXED' ? ` · ${c.billingMethod}` : ''}
                       {c.isActive === false ? ' (inactive)' : ''}
                     </Typography>
                     <Typography variant="caption" color="text.secondary">
-                      {formatAmount(c.amountCents / 100)} · due day {c.dueDay ?? '—'}
+                      {c.billingMethod === 'METERED'
+                        ? `Billed from approved readings${c.unitLabel ? ` (${c.unitLabel})` : c.chargeType ? ` (${utilityUnit(c.chargeType)})` : ''}`
+                        : c.billingMethod === 'MANUAL'
+                          ? `Manual charge${c.unitLabel ? ` (${c.unitLabel})` : ''}`
+                          : formatCents(c.amountCents)}
+                      {' · '}due day {c.dueDay ?? '—'}
                       {c.frequency ? ` · ${c.frequency}` : ''}
                       {c.effectiveFrom ? ` · from ${c.effectiveFrom.slice(0, 10)}` : ''}
                       {c.effectiveTo ? ` to ${c.effectiveTo.slice(0, 10)}` : ''}
@@ -558,22 +667,92 @@ function HouseBillingDialog({ open, onClose, house }: { open: boolean; onClose: 
             !isLoading && <Typography variant="body2" color="text.secondary">No house-specific charges configured yet.</Typography>
           )}
           <Typography variant="subtitle2">Add / update charge</Typography>
-          <Select value={chargeType} onChange={(e) => setChargeType(e.target.value as ChargeType)} fullWidth>
-            <MenuItem value="RENT">RENT</MenuItem>
-            <MenuItem value="WATER">WATER</MenuItem>
-            <MenuItem value="ELECTRICITY">ELECTRICITY</MenuItem>
-            <MenuItem value="OTHER">OTHER</MenuItem>
-          </Select>
-          <TextField label="Amount (KES)" value={amountKes} onChange={(e) => setAmountKes(e.target.value)} type="number" inputProps={{ min: 0, step: '0.01' }} fullWidth required />
-          <TextField label="Due day of month (1–31)" value={dueDay} onChange={(e) => setDueDay(e.target.value)} type="number" inputProps={{ min: 1, max: 31 }} fullWidth />
-          <TextField label="Description (optional)" value={description} onChange={(e) => setDescription(e.target.value)} fullWidth />
+          <FormControl fullWidth>
+            <InputLabel id="house-billing-charge-type-label">Charge type</InputLabel>
+            <Select
+              labelId="house-billing-charge-type-label"
+              id="house-billing-charge-type"
+              label="Charge type"
+              value={chargeType}
+              onChange={(e) => {
+                const next = e.target.value as ChargeType;
+                setChargeType(next);
+                if (next !== 'WATER' && next !== 'ELECTRICITY') {
+                  setBillingMethod('FIXED');
+                  setUnitLabel('');
+                }
+              }}
+            >
+              <MenuItem value="RENT">RENT</MenuItem>
+              <MenuItem value="WATER">WATER</MenuItem>
+              <MenuItem value="ELECTRICITY">ELECTRICITY</MenuItem>
+              <MenuItem value="OTHER">OTHER</MenuItem>
+            </Select>
+          </FormControl>
+          <FormControl fullWidth disabled={!utilityCharge}>
+            <InputLabel id="house-billing-method-label">Billing method</InputLabel>
+            <Select
+              labelId="house-billing-method-label"
+              id="house-billing-method"
+              label="Billing method"
+              value={effectiveMethod}
+              onChange={(e) => setBillingMethod(e.target.value as BillingMethod)}
+            >
+              <MenuItem value="FIXED">FIXED — recurring fixed amount</MenuItem>
+              <MenuItem value="METERED" disabled={!utilityCharge}>METERED — approved readings × effective rate</MenuItem>
+              <MenuItem value="MANUAL" disabled={!utilityCharge}>MANUAL — operator-assessed charge</MenuItem>
+            </Select>
+            <FormHelperText>
+              {!utilityCharge
+                ? 'Only WATER and ELECTRICITY can use metered or manual billing.'
+                : effectiveMethod === 'METERED'
+                  ? 'No fixed amount is stored. Charges come from approved readings and the estate utility rate in effect for the period.'
+                  : effectiveMethod === 'MANUAL'
+                    ? 'No fixed amount is stored. Operators record a manual utility charge for each period.'
+                    : 'Recurring fixed charge each period.'}
+            </FormHelperText>
+          </FormControl>
+          {effectiveMethod === 'FIXED' ? (
+            <TextField
+              label="Amount (KES)"
+              value={amountKes}
+              onChange={(e) => setAmountKes(e.target.value)}
+              inputProps={{ inputMode: 'decimal', 'aria-label': 'Fixed charge amount in KES' }}
+              fullWidth
+              required
+              helperText="Enter an exact amount to 2 decimal places."
+            />
+          ) : (
+            <TextField
+              label="Unit label (optional)"
+              value={unitLabel}
+              onChange={(e) => setUnitLabel(e.target.value)}
+              fullWidth
+              inputProps={{ maxLength: 40, 'aria-label': 'Utility unit label' }}
+              placeholder={chargeType === 'ELECTRICITY' ? 'kWh' : 'm³'}
+            />
+          )}
+          <TextField
+            label="Due day of month (1–31)"
+            value={dueDay}
+            onChange={(e) => setDueDay(e.target.value)}
+            inputProps={{ inputMode: 'numeric', min: 1, max: 31, 'aria-label': 'Due day of month' }}
+            fullWidth
+          />
+          <TextField
+            label="Description (optional)"
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            fullWidth
+            inputProps={{ maxLength: 200, 'aria-label': 'Charge description' }}
+          />
         </Stack>
       </DialogContent>
       <DialogActions>
         <Button onClick={onClose}>Close</Button>
         <Button
           variant="contained"
-          disabled={!canReach || save.isPending || !amountKes}
+          disabled={!canReach || save.isPending || (effectiveMethod === 'FIXED' && !amountKes.trim())}
           onClick={() => {
             setFormError(null);
             setSavedMsg(null);

@@ -1,16 +1,31 @@
 'use client';
 
-import { useEffect, useReducer, useState } from 'react';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+// Money In workspace. Receipts are canonical gross receipts from
+// GET /payments; allocations, new tenant credit, charges billed in the
+// selected period and outstanding balances remain visually and
+// semantically separate. All totals are backend-computed for the active
+// filters and period.
+
+import { useEffect, useReducer, useRef, useState } from 'react';
+import Link from 'next/link';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Card, Pagination, Box, Typography, Button, Dialog, DialogTitle, DialogContent, DialogActions,
-  Stack, TextField, Select, MenuItem, Alert, Autocomplete, useMediaQuery, useTheme, Divider,
+  Stack, TextField, Select, MenuItem, Alert, Autocomplete, useMediaQuery, useTheme, Divider, Tabs, Tab,
+  InputAdornment,
 } from '@mui/material';
-import { Receipt, Plus } from 'lucide-react';
+import { AlertTriangle, Plus, Receipt, Search } from 'lucide-react';
 import { PageHeader } from '@/components/layout/page-header';
 import { DataTable, type DataTableColumn } from '@/components/data-display/data-table';
 import { FreshnessBadge } from '@/components/data-display/freshness-badge';
-import { paymentsApi, type TenderMethod } from '@/lib/api/payments';
+import { KpiCard } from '@/components/data-display/kpi-card';
+import { PeriodSelector } from '@/components/ui/period-selector';
+import { usePeriod } from '@/features/dashboard/period-context';
+import { paymentsApi, type MoneyInAllocationFilter, type MoneyInReconciliationFilter, type MoneyInSort, type PaymentBreakdownRow, type PaymentListSummary, type TenderMethod } from '@/lib/api/payments';
+import {
+  buildMoneyInQuery, hasActiveMoneyInFilters, resolveMoneyInSource, visibleMoneyInSources,
+  type MoneyInSource,
+} from '@/features/payments/money-in';
 import {
   buildManualPaymentInput, formatTenantBalance, initialRecordPaymentSelection, nairobiToday,
   newManualPaymentIdempotencyKey, recordPaymentSelectionReducer, tenantListQueryForEstate, TENDER_METHODS,
@@ -26,39 +41,153 @@ import { useSession } from '@/features/auth/session-context';
 import { identityKeyFromUser } from '@/lib/session/local-session-marker';
 import { permissions } from '@/lib/permissions/permissions';
 import { useConnectivity } from '@/lib/sync/connectivity';
+import { useCapabilities } from '@/features/capabilities/capability-context';
 import { ApiError } from '@/lib/api/client';
-import { readListScopeEstate, setListScopeEstate } from '@/lib/navigation/workspace';
+import { consumeListScopeTenant, readListScopeEstate, setListScopeEstate } from '@/lib/navigation/workspace';
+import { WorkspaceCard } from '@/features/workspaces/workspace-ui';
 import type { Payment } from '@/types/api';
+
+const SOURCE_COPY: Record<MoneyInSource, string> = {
+  ALL: 'Canonical receipts across every source available to this client. Each receipt appears once; credit applications are detail only and are not new money.',
+  MANUAL: 'Receipts recorded manually by an operator (cash, cheque, bank transfer or other tender).',
+  MPESA: 'Receipts posted from verified M-PESA evidence. Unallocated receipts and tenant submissions stay in the evidence queues and are not money in.',
+  BANK: 'Receipts posted from matched bank transactions. Unmatched transactions stay in the review queue and are not money in.',
+};
+
+const SORT_OPTIONS: Array<{ value: MoneyInSort; label: string }> = [
+  { value: 'NEWEST', label: 'Newest first' },
+  { value: 'OLDEST', label: 'Oldest first' },
+  { value: 'AMOUNT_DESC', label: 'Amount high to low' },
+  { value: 'AMOUNT_ASC', label: 'Amount low to high' },
+];
+
+const ALLOCATION_OPTIONS: Array<{ value: MoneyInAllocationFilter; label: string }> = [
+  { value: 'ALL', label: 'All allocation states' },
+  { value: 'ALLOCATED', label: 'Fully allocated' },
+  { value: 'PARTIAL', label: 'Partially allocated' },
+  { value: 'UNALLOCATED', label: 'Unallocated (credit)' },
+  { value: 'UNKNOWN', label: 'Allocation unknown' },
+];
+
+const RECONCILIATION_OPTIONS: Array<{ value: MoneyInReconciliationFilter; label: string }> = [
+  { value: 'ALL', label: 'All reconciliation' },
+  { value: 'VERIFIED', label: 'Verified reconciliation' },
+  { value: 'EXCEPTIONS', label: 'Exceptions only' },
+];
+
+const ALLOCATION_LABELS: Record<string, string> = {
+  ALLOCATED: 'Fully allocated',
+  PARTIAL: 'Partially allocated',
+  UNALLOCATED: 'Unallocated (new credit)',
+  UNKNOWN: 'Allocation unknown',
+  ALL: 'All',
+};
+
+const SOURCE_LABELS: Record<string, string> = {
+  MANUAL: 'Manual entry',
+  MPESA: 'M-PESA',
+  BANK: 'Bank',
+};
 
 export default function PaymentsPage() {
   const { user } = useSession();
   const identity = user ? identityKeyFromUser(user) : 'anon';
   const canManage = user ? permissions.canManageHouses(user.role) : false;
+  const canManageSubmissions = user ? permissions.canManageTenants(user.role) : false;
+  const { canUseProduct, status: capabilityStatus } = useCapabilities();
+  const hasBanking = canUseProduct('BANKING');
+  const hasMpesa = canUseProduct('MPESA');
+  const { period } = usePeriod();
   const [page, setPage] = useState(1);
+  const [source, setSource] = useState<MoneyInSource>('ALL');
   const [recordOpen, setRecordOpen] = useState(false);
+  const [recordPresetTenantId, setRecordPresetTenantId] = useState<string | null>(null);
+  const autoOpenedRecordRef = useRef(false);
   const [selectedPayment, setSelectedPayment] = useState<Payment | null>(null);
   const [pageNotice, setPageNotice] = useState<string | null>(null);
   const [estateScope, setEstateScope] = useState<string | null>(null);
+  const [searchInput, setSearchInput] = useState('');
+  const [search, setSearch] = useState('');
+  const [sort, setSort] = useState<MoneyInSort>('NEWEST');
+  const [allocation, setAllocation] = useState<MoneyInAllocationFilter>('ALL');
+  const [reconciliation, setReconciliation] = useState<MoneyInReconciliationFilter>('ALL');
+  const [tenderMethod, setTenderMethod] = useState<TenderMethod | ''>('');
   const { estates } = useVisibleEstates();
   const queryClient = useQueryClient();
 
+  const visibleSources = visibleMoneyInSources(hasBanking, hasMpesa);
+  const activeSource = resolveMoneyInSource(source, hasBanking, hasMpesa);
+
   useEffect(() => {
     setEstateScope(readListScopeEstate());
+    const presetTenant = consumeListScopeTenant();
+    if (presetTenant) setRecordPresetTenantId(presetTenant);
   }, []);
 
+  useEffect(() => {
+    if (recordPresetTenantId && canManage && !autoOpenedRecordRef.current) {
+      autoOpenedRecordRef.current = true;
+      setRecordOpen(true);
+    }
+  }, [recordPresetTenantId, canManage]);
+
+  // Debounce free-text search so each keystroke does not hit the read model.
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setSearch(searchInput.trim());
+      setPage(1);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
+
   const { data, isLoading, error, freshness, cachedAt } = useCachedQuery(
-    `${identity}:payments:list:${page}:${estateScope ?? 'all'}`,
-    [...estateKeys.payments(estateScope || undefined, { identity, page })],
-    () => paymentsApi.list({ page, limit: 20, estateId: estateScope || undefined })
+    `${identity}:payments:money-in:${page}:${estateScope ?? 'all'}:${activeSource}:${search}:${sort}:${allocation}:${reconciliation}:${tenderMethod || 'all'}:${period.startDate}:${period.endDate}:${period.period}`,
+    [...estateKeys.payments(estateScope || undefined, {
+      identity, page, origin: activeSource, search, sort, allocation, reconciliation,
+      tenderMethod: tenderMethod || undefined, period: period.period,
+      startDate: period.startDate, endDate: period.endDate,
+    })],
+    () => paymentsApi.list(buildMoneyInQuery({
+      page,
+      estateId: estateScope,
+      source: activeSource,
+      search,
+      sort,
+      allocation,
+      reconciliation,
+      tenderMethod,
+      period: period.period,
+      startDate: period.startDate,
+      endDate: period.endDate,
+    }))
   );
+
+  const summary: PaymentListSummary | undefined = data?.summary;
+  const breakdowns = data?.breakdowns;
+  const charges = summary?.charges;
+  const filtersActive = hasActiveMoneyInFilters({
+    source: activeSource, search: searchInput, sort, allocation, reconciliation, tenderMethod,
+  });
+
+  const resetFilters = () => {
+    setSource('ALL');
+    setSearchInput('');
+    setSearch('');
+    setSort('NEWEST');
+    setAllocation('ALL');
+    setReconciliation('ALL');
+    setTenderMethod('');
+    setPage(1);
+  };
 
   const gone = <span style={{ opacity: 0.6 }}>Unknown</span>;
   const columns: DataTableColumn<Payment>[] = [
     { key: 'date', header: 'Date', render: (p) => dateFormat(p.paymentDate, 'DD MMM YYYY') },
+    { key: 'reference', header: 'Receipt / reference', render: (p) => p.paymentReference || 'No reference' },
     { key: 'tenant', header: 'Tenant', render: (p) => p.tenantName ?? (p.tenantId ? gone : '—') },
     { key: 'house', header: 'House', render: (p) => p.houseNumber ?? (p.houseId ? gone : '—') },
-    { key: 'reference', header: 'Receipt / reference', render: (p) => p.paymentReference ?? '—' },
     { key: 'origin', header: 'Source', render: (p) => <PaymentOriginChip origin={p.origin} /> },
+    { key: 'tender', header: 'Tender', render: (p) => p.tenderMethod || '—' },
     { key: 'status', header: 'Status', render: (p) => <PaymentStatusChip status={p.status} /> },
     {
       key: 'amount',
@@ -75,13 +204,13 @@ export default function PaymentsPage() {
       key: 'applied',
       header: 'Applied to rent',
       align: 'right',
-      render: (p) => p.receiptAppliedCents == null ? '—' : formatCents(p.receiptAppliedCents),
+      render: (p) => p.receiptAppliedCents == null ? 'Not available' : formatCents(p.receiptAppliedCents),
     },
     {
       key: 'credit',
       header: 'New credit',
       align: 'right',
-      render: (p) => p.newCreditCents == null ? '—' : formatCents(p.newCreditCents),
+      render: (p) => p.newCreditCents == null ? 'Not available' : formatCents(p.newCreditCents),
     },
     {
       key: 'details',
@@ -93,10 +222,10 @@ export default function PaymentsPage() {
   return (
     <>
       <PageHeader
-        title="Payments"
-        description="Money received for your estates, shown at the gross amount received (a receipt appears once). Only confirmed payments count as collected. Rows marked 'credit applied' use existing tenant credit and are not new money."
+        title="Money In"
+        description="Canonical gross receipts, charge allocations and outstanding balances for the selected period. Each receipt appears once; credit applications are not new money."
         actions={
-          <Stack direction="row" spacing={1} alignItems="center">
+          <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
             <Select
               size="small"
               displayEmpty
@@ -107,7 +236,8 @@ export default function PaymentsPage() {
                 setEstateScope(v);
                 setPage(1);
               }}
-              sx={{ minWidth: 180 }}
+              inputProps={{ 'aria-label': 'Filter Money In by estate' }}
+              sx={{ minWidth: 170 }}
             >
               <MenuItem value="">All estates</MenuItem>
               {estates?.map((e) => (
@@ -115,23 +245,318 @@ export default function PaymentsPage() {
               ))}
             </Select>
             {canManage ? (
-              <Button variant="contained" startIcon={<Plus size={16} />} onClick={() => setRecordOpen(true)}>
+              <Button
+                variant="contained"
+                startIcon={<Plus size={16} />}
+                onClick={() => {
+                  setRecordPresetTenantId(null);
+                  autoOpenedRecordRef.current = false;
+                  setRecordOpen(true);
+                }}
+              >
                 Record payment
               </Button>
             ) : null}
           </Stack>
         }
       />
-      {freshness !== 'live' && (
+
+      {freshness !== 'live' ? (
         <Box sx={{ mb: 1.5 }}>
           <FreshnessBadge freshness={freshness} cachedAt={cachedAt} />
         </Box>
-      )}
+      ) : null}
+      {capabilityStatus !== 'ready' ? (
+        <Alert severity={capabilityStatus === 'error' ? 'warning' : 'info'} sx={{ mb: 1.5 }}>
+          {capabilityStatus === 'error'
+            ? 'Banking and M-PESA access could not be verified, so those source tabs are hidden. The backend remains authoritative for any receipt returned.'
+            : 'Checking Banking and M-PESA access; source tabs appear after entitlement is confirmed.'}
+        </Alert>
+      ) : null}
+
+      <Card sx={{ mb: 2 }}>
+        <Tabs
+          value={activeSource}
+          onChange={(_, value: MoneyInSource) => { setSource(value); setPage(1); }}
+          variant="scrollable"
+          aria-label="Money In source"
+          sx={{ borderBottom: '1px solid', borderColor: 'divider' }}
+        >
+          {visibleSources.map((s) => (
+            <Tab key={s} value={s} label={s === 'ALL' ? 'All receipts' : s === 'MPESA' ? 'M-PESA' : s === 'BANK' ? 'Bank' : 'Manual'} />
+          ))}
+        </Tabs>
+        <Box sx={{ p: 2 }}>
+          <Typography variant="body2" color="text.secondary">{SOURCE_COPY[activeSource]}</Typography>
+          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} alignItems={{ sm: 'center' }} sx={{ mt: 1.5 }} flexWrap="wrap" useFlexGap>
+            {data ? (
+              <Typography variant="caption" color="text.secondary">
+                {data.pagination.total} receipt{data.pagination.total === 1 ? '' : 's'} match the active filters for {period.label}.
+              </Typography>
+            ) : null}
+            {activeSource === 'BANK' ? (
+              <Button component={Link} href="/transactions/unmatched" size="small" variant="outlined">
+                Open unmatched bank queue
+              </Button>
+            ) : null}
+            {activeSource === 'MPESA' && canManageSubmissions ? (
+              <Button component={Link} href="/payments/mpesa-submissions" size="small" variant="outlined">
+                Open M-PESA submissions
+              </Button>
+            ) : null}
+          </Stack>
+        </Box>
+      </Card>
+
+      <Card sx={{ p: 2, mb: 2 }}>
+        <Stack direction={{ xs: 'column', lg: 'row' }} spacing={1.5} alignItems={{ lg: 'flex-start' }} flexWrap="wrap" useFlexGap>
+          <PeriodSelector />
+          <TextField
+            size="small"
+            label="Search receipts"
+            placeholder="Receipt ref, tenant, house or period"
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
+            sx={{ minWidth: 230, flex: { lg: 1 } }}
+            InputProps={{
+              startAdornment: (
+                <InputAdornment position="start">
+                  <Search size={15} aria-hidden="true" />
+                </InputAdornment>
+              ),
+            }}
+          />
+          <Select
+            size="small"
+            value={sort}
+            onChange={(e) => { setSort(e.target.value as MoneyInSort); setPage(1); }}
+            inputProps={{ 'aria-label': 'Sort receipts' }}
+            sx={{ minWidth: 165 }}
+          >
+            {SORT_OPTIONS.map((option) => <MenuItem key={option.value} value={option.value}>{option.label}</MenuItem>)}
+          </Select>
+          <Select
+            size="small"
+            displayEmpty
+            value={tenderMethod}
+            onChange={(e) => { setTenderMethod(e.target.value as TenderMethod | ''); setPage(1); }}
+            inputProps={{ 'aria-label': 'Filter by tender method' }}
+            sx={{ minWidth: 155 }}
+          >
+            <MenuItem value="">All tender methods</MenuItem>
+            {TENDER_METHODS.map((method) => (
+              <MenuItem key={method.value} value={method.value}>{method.label}</MenuItem>
+            ))}
+          </Select>
+          <Select
+            size="small"
+            value={allocation}
+            onChange={(e) => { setAllocation(e.target.value as MoneyInAllocationFilter); setPage(1); }}
+            inputProps={{ 'aria-label': 'Filter by allocation state' }}
+            sx={{ minWidth: 180 }}
+          >
+            {ALLOCATION_OPTIONS.map((option) => <MenuItem key={option.value} value={option.value}>{option.label}</MenuItem>)}
+          </Select>
+          <Select
+            size="small"
+            value={reconciliation}
+            onChange={(e) => { setReconciliation(e.target.value as MoneyInReconciliationFilter); setPage(1); }}
+            inputProps={{ 'aria-label': 'Filter by reconciliation' }}
+            sx={{ minWidth: 175 }}
+          >
+            {RECONCILIATION_OPTIONS.map((option) => <MenuItem key={option.value} value={option.value}>{option.label}</MenuItem>)}
+          </Select>
+          {filtersActive ? (
+            <Button size="small" variant="text" onClick={resetFilters}>Clear filters</Button>
+          ) : null}
+        </Stack>
+      </Card>
+
       {pageNotice && (
         <Alert severity="success" sx={{ mb: 1.5 }} onClose={() => setPageNotice(null)}>
           {pageNotice}
         </Alert>
       )}
+
+      {summary ? (
+        <Stack spacing={2} sx={{ mb: 2 }}>
+          <Box component="section" aria-label="Money received in selected period">
+            <Typography variant="subtitle2" component="h2" sx={{ mb: 1 }}>
+              Money received · {period.label}
+            </Typography>
+            <Box
+              sx={{
+                display: 'grid',
+                gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', lg: 'repeat(4, minmax(0, 1fr))' },
+                gap: 1.5,
+              }}
+            >
+              <KpiCard
+                label="Cash received"
+                value={formatCents(summary.receivedCents)}
+                note={`${summary.receiptCount} canonical receipt${summary.receiptCount === 1 ? '' : 's'} matching active filters`}
+                icon={<Receipt size={16} />}
+              />
+              <KpiCard
+                label="Payments allocated against charges"
+                value={formatCents(summary.receiptAppliedCents)}
+                note={`Existing credit applied ${formatCents(summary.creditAppliedCents)} (not new money)`}
+                accent="success"
+              />
+              <KpiCard
+                label="New tenant credit created"
+                value={formatCents(summary.newCreditCents)}
+                note={summary.allocationComplete
+                  ? `Allocation known for all ${summary.receiptCount} receipt${summary.receiptCount === 1 ? '' : 's'}`
+                  : `Allocation known for ${summary.knownAllocationRows} of ${summary.receiptCount} receipt${summary.receiptCount === 1 ? '' : 's'}`}
+                accent={summary.allocationComplete ? 'neutral' : 'warning'}
+              />
+              <KpiCard
+                label="Receipt exceptions"
+                value={String(summary.exceptionCount)}
+                note="Legacy rows or amount-inconsistent settlements in scope"
+                icon={<AlertTriangle size={16} />}
+                accent={summary.exceptionCount > 0 ? 'error' : 'success'}
+              />
+            </Box>
+          </Box>
+
+          <Box component="section" aria-label="Rent charges in selected period">
+            <Typography variant="subtitle2" component="h2" sx={{ mb: 1 }}>
+              Charges · {charges?.period ?? period.period}
+            </Typography>
+            <Box
+              sx={{
+                display: 'grid',
+                gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', lg: 'repeat(4, minmax(0, 1fr))' },
+                gap: 1.5,
+              }}
+            >
+              <KpiCard
+                label="Charges billed in period"
+                value={formatCents(charges?.billedCents ?? 0)}
+                note={`${charges?.chargeCount ?? 0} charge${(charges?.chargeCount ?? 0) === 1 ? '' : 's'} in ${charges?.period ?? period.period}`}
+              />
+              <KpiCard
+                label="Charge payments recorded"
+                value={formatCents(charges?.paidCents ?? 0)}
+                note="Applied against charges in this period"
+                accent="success"
+              />
+              <KpiCard
+                label="Outstanding on period charges"
+                value={formatCents(charges?.outstandingCents ?? 0)}
+                note="Unpaid balance on charges billed in this period"
+                accent={(charges?.outstandingCents ?? 0) > 0 ? 'warning' : 'success'}
+              />
+              <KpiCard
+                label="Open charges (all periods)"
+                value={formatCents(charges?.openOutstandingCents ?? 0)}
+                note={`${charges?.openChargeCount ?? 0} open charge${(charges?.openChargeCount ?? 0) === 1 ? '' : 's'} · overdue ${formatCents(charges?.overdueCents ?? 0)}`}
+                accent={(charges?.overdueCents ?? 0) > 0 ? 'error' : (charges?.openOutstandingCents ?? 0) > 0 ? 'warning' : 'success'}
+              />
+            </Box>
+          </Box>
+
+          {summary.note ? (
+            <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.5 }}>
+              {summary.note}
+            </Typography>
+          ) : null}
+        </Stack>
+      ) : null}
+
+      {breakdowns ? (
+        <Box
+          sx={{
+            display: 'grid',
+            gridTemplateColumns: { xs: '1fr', md: 'repeat(2, minmax(0, 1fr))' },
+            gap: 2,
+            mb: 2,
+            alignItems: 'start',
+          }}
+        >
+          <BreakdownCard
+            title="By source"
+            description="Receipt count and amounts per canonical source."
+            rows={breakdowns.bySource}
+            labelFor={(key) => SOURCE_LABELS[key] || key}
+            onSelect={(key) => {
+              if (visibleSources.includes(key as MoneyInSource)) {
+                setSource(key as MoneyInSource);
+                setPage(1);
+              }
+            }}
+          />
+          <BreakdownCard
+            title="By tender method"
+            description="How the money was received."
+            rows={breakdowns.byTenderMethod}
+            labelFor={(key) => TENDER_METHODS.find((method) => method.value === key)?.label || key}
+            onSelect={(key) => {
+              if (TENDER_METHODS.some((method) => method.value === key)) {
+                setTenderMethod(key as TenderMethod);
+                setPage(1);
+              }
+            }}
+          />
+          <BreakdownCard
+            title="By allocation state"
+            description="Whether receipts settled rent charges or became credit."
+            rows={breakdowns.byAllocation}
+            labelFor={(key) => ALLOCATION_LABELS[key] || key}
+            onSelect={(key) => {
+              if (key in ALLOCATION_LABELS && key !== 'ALL') {
+                setAllocation(key as MoneyInAllocationFilter);
+                setPage(1);
+              }
+            }}
+          />
+          <BreakdownCard
+            title="By status"
+            description="Canonical receipts are confirmed; reversed rows are excluded from Money In."
+            rows={breakdowns.byStatus}
+            labelFor={(key) => key}
+          />
+          <WorkspaceCard
+            title="Exceptions & reconciliation"
+            description="Legacy or amount-inconsistent receipt rows need review before being relied on as verified settlement evidence."
+          >
+            <Box
+              sx={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))',
+                gap: 1.25,
+                mb: 1.5,
+              }}
+            >
+              <ExceptionStat label="Exceptions in scope" value={breakdowns.exceptions.count} />
+              <ExceptionStat label="Legacy rows" value={breakdowns.exceptions.legacyRows} />
+              <ExceptionStat label="Amount inconsistent" value={breakdowns.exceptions.amountInconsistentRows} />
+            </Box>
+            <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+              <Button
+                size="small"
+                variant={reconciliation === 'EXCEPTIONS' ? 'contained' : 'outlined'}
+                onClick={() => { setReconciliation(reconciliation === 'EXCEPTIONS' ? 'ALL' : 'EXCEPTIONS'); setPage(1); }}
+              >
+                {reconciliation === 'EXCEPTIONS' ? 'Showing exceptions' : 'Show exceptions'}
+              </Button>
+              {hasBanking ? (
+                <Button component={Link} href="/transactions/unmatched" size="small" variant="outlined">
+                  Unmatched bank queue
+                </Button>
+              ) : null}
+              {hasMpesa && canManageSubmissions ? (
+                <Button component={Link} href="/payments/mpesa-submissions" size="small" variant="outlined">
+                  M-PESA submissions
+                </Button>
+              ) : null}
+            </Stack>
+          </WorkspaceCard>
+        </Box>
+      ) : null}
+
       <Card>
         <DataTable
           columns={columns}
@@ -140,18 +565,32 @@ export default function PaymentsPage() {
           isLoading={isLoading}
           error={error}
           emptyIcon={Receipt}
-          emptyTitle="No payments"
-          emptyDescription="Record a manual payment or reconcile a bank transaction to a house."
+          emptyTitle="No receipts"
+          emptyDescription={
+            filtersActive
+              ? 'No receipts match these filters for the selected period. Clear filters or change the period.'
+              : activeSource === 'ALL'
+                ? 'Record a manual payment or reconcile a bank transaction to a house for this period.'
+                : activeSource === 'MANUAL'
+                  ? 'Manual receipts recorded by operators appear here.'
+                  : activeSource === 'MPESA'
+                    ? 'Receipts posted from verified M-PESA evidence appear here.'
+                    : 'Receipts posted from matched bank transactions appear here.'
+          }
           renderMobileCard={(p) => (
             <Card variant="outlined" sx={{ p: 2 }}>
-              <Stack direction="row" spacing={1} alignItems="center">
-                <Typography fontWeight={600} sx={p.status === 'REVERSED' ? { textDecoration: 'line-through', color: 'text.secondary' } : undefined}>{formatCents(p.amountCents)}</Typography>
+              <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+                <Typography fontWeight={600} sx={p.status === 'REVERSED' ? { textDecoration: 'line-through', color: 'text.secondary' } : undefined}>
+                  {formatCents(p.grossReceivedCents ?? p.amountCents)}
+                </Typography>
                 <PaymentStatusChip status={p.status} />
+                <PaymentOriginChip origin={p.origin} />
               </Stack>
-              <Typography variant="body2" color="text.secondary">
+              <Typography variant="body2" color="text.secondary" component="div" sx={{ mt: 0.5 }}>
                 {p.tenantName ?? 'Unknown tenant'} · House {p.houseNumber ?? '—'}
-                <br />
-                {p.paymentReference ?? 'No reference'} · {dateFormat(p.paymentDate, 'DD MMM YYYY')}
+              </Typography>
+              <Typography variant="caption" color="text.secondary" component="div">
+                {p.paymentReference || 'No reference'} · {p.tenderMethod || 'Tender not recorded'} · {dateFormat(p.paymentDate, 'DD MMM YYYY')}
               </Typography>
               <Typography variant="caption" color="text.secondary" component="div">
                 Applied to rent: {p.receiptAppliedCents == null ? 'Not available' : formatCents(p.receiptAppliedCents)}
@@ -167,6 +606,7 @@ export default function PaymentsPage() {
           </Box>
         )}
       </Card>
+
       <Dialog open={Boolean(selectedPayment)} onClose={() => setSelectedPayment(null)} fullWidth maxWidth="md">
         <DialogTitle>Payment details</DialogTitle>
         <DialogContent dividers>
@@ -180,16 +620,32 @@ export default function PaymentsPage() {
                 <Typography variant="body2" color="text.secondary">
                   {selectedPayment.origin} · {selectedPayment.tenderMethod ?? 'Tender not recorded'} · {selectedPayment.paymentReference || 'No receipt reference'}
                 </Typography>
+                <Stack direction="row" spacing={1} sx={{ mt: 1 }} flexWrap="wrap" useFlexGap>
+                  <PaymentOriginChip origin={selectedPayment.origin} />
+                  <PaymentStatusChip status={selectedPayment.status} />
+                  {selectedPayment.isMoneyReceived === false ? <Alert severity="info" sx={{ py: 0 }}>Credit application, not new money.</Alert> : null}
+                </Stack>
               </Box>
+              {selectedPayment.legacy ? (
+                <Alert severity="warning">Legacy receipt row: settlement evidence has not been verified against the original source.</Alert>
+              ) : null}
+              {selectedPayment.sourceAmountConsistent === false ? (
+                <Alert severity="warning">Source amount is inconsistent with the settled amount. Review before relying on this receipt.</Alert>
+              ) : null}
+              {selectedPayment.settlementIdentity && selectedPayment.settlementIdentity !== 'VERIFIED' ? (
+                <Alert severity="warning">Settlement identity is {selectedPayment.settlementIdentity}. The receipt and its allocation may not reconcile.</Alert>
+              ) : null}
               <Divider />
               <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', md: 'repeat(3, 1fr)' }, gap: 2 }}>
                 <Box><Typography variant="caption" color="text.secondary">Gross received</Typography><Typography fontWeight={600}>{formatCents(selectedPayment.grossReceivedCents ?? selectedPayment.amountCents)}</Typography></Box>
-                <Box><Typography variant="caption" color="text.secondary">This receipt applied to rent</Typography><Typography fontWeight={600}>{selectedPayment.receiptAppliedCents == null ? '—' : formatCents(selectedPayment.receiptAppliedCents)}</Typography></Box>
-                <Box><Typography variant="caption" color="text.secondary">Existing credit applied</Typography><Typography fontWeight={600}>{selectedPayment.creditAppliedCents == null ? '—' : formatCents(selectedPayment.creditAppliedCents)}</Typography></Box>
-                <Box><Typography variant="caption" color="text.secondary">New credit carried forward</Typography><Typography fontWeight={600}>{selectedPayment.newCreditCents == null ? '—' : formatCents(selectedPayment.newCreditCents)}</Typography></Box>
-                <Box><Typography variant="caption" color="text.secondary">Credit before receipt</Typography><Typography fontWeight={600}>{selectedPayment.creditBeforeCents == null ? '—' : formatCents(selectedPayment.creditBeforeCents)}</Typography></Box>
-                <Box><Typography variant="caption" color="text.secondary">Credit remaining after settlement</Typography><Typography fontWeight={600}>{selectedPayment.creditRemainingCents == null ? '—' : formatCents(selectedPayment.creditRemainingCents)}</Typography></Box>
-                <Box><Typography variant="caption" color="text.secondary">Credit after receipt</Typography><Typography fontWeight={600}>{selectedPayment.creditAfterCents == null ? '—' : formatCents(selectedPayment.creditAfterCents)}</Typography></Box>
+                <Box><Typography variant="caption" color="text.secondary">This receipt applied to rent</Typography><Typography fontWeight={600}>{selectedPayment.receiptAppliedCents == null ? 'Not available' : formatCents(selectedPayment.receiptAppliedCents)}</Typography></Box>
+                <Box><Typography variant="caption" color="text.secondary">Existing credit applied</Typography><Typography fontWeight={600}>{selectedPayment.creditAppliedCents == null ? 'Not available' : formatCents(selectedPayment.creditAppliedCents)}</Typography></Box>
+                <Box><Typography variant="caption" color="text.secondary">New credit carried forward</Typography><Typography fontWeight={600}>{selectedPayment.newCreditCents == null ? 'Not available' : formatCents(selectedPayment.newCreditCents)}</Typography></Box>
+                <Box><Typography variant="caption" color="text.secondary">Credit before receipt</Typography><Typography fontWeight={600}>{selectedPayment.creditBeforeCents == null ? 'Not available' : formatCents(selectedPayment.creditBeforeCents)}</Typography></Box>
+                <Box><Typography variant="caption" color="text.secondary">Credit remaining after settlement</Typography><Typography fontWeight={600}>{selectedPayment.creditRemainingCents == null ? 'Not available' : formatCents(selectedPayment.creditRemainingCents)}</Typography></Box>
+                <Box><Typography variant="caption" color="text.secondary">Credit after receipt</Typography><Typography fontWeight={600}>{selectedPayment.creditAfterCents == null ? 'Not available' : formatCents(selectedPayment.creditAfterCents)}</Typography></Box>
+                <Box><Typography variant="caption" color="text.secondary">Source tenancy status</Typography><Typography fontWeight={600}>{selectedPayment.sourceTenancyStatus ?? 'Not available'}</Typography></Box>
+                <Box><Typography variant="caption" color="text.secondary">Receipt source consistent</Typography><Typography fontWeight={600}>{selectedPayment.sourceAmountConsistent == null ? 'Not available' : selectedPayment.sourceAmountConsistent ? 'Yes' : 'No'}</Typography></Box>
               </Box>
               <Divider />
               <Box>
@@ -230,9 +686,16 @@ export default function PaymentsPage() {
         <RecordPaymentDialog
           open={recordOpen}
           initialEstateId={estateScope}
-          onClose={() => setRecordOpen(false)}
+          initialTenantId={recordPresetTenantId}
+          onClose={() => {
+            setRecordOpen(false);
+            setRecordPresetTenantId(null);
+            autoOpenedRecordRef.current = false;
+          }}
           onSaved={(notice) => {
             setRecordOpen(false);
+            setRecordPresetTenantId(null);
+            autoOpenedRecordRef.current = false;
             setPageNotice(notice);
             queryClient.invalidateQueries({ queryKey: estateKeys.paymentsFamily() });
           }}
@@ -242,14 +705,77 @@ export default function PaymentsPage() {
   );
 }
 
+function BreakdownCard({
+  title,
+  description,
+  rows,
+  labelFor,
+  onSelect,
+}: {
+  title: string;
+  description: string;
+  rows: PaymentBreakdownRow[];
+  labelFor: (key: string) => string;
+  onSelect?: (key: string) => void;
+}) {
+  return (
+    <WorkspaceCard title={title} description={description}>
+      {rows.length === 0 ? (
+        <Typography variant="body2" color="text.secondary">No receipts in this filter scope.</Typography>
+      ) : (
+        <Stack spacing={1.25} divider={<Divider flexItem />}>
+          {rows.map((row) => (
+            <Box key={row.key}>
+              <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1}>
+                {onSelect ? (
+                  <Button
+                    size="small"
+                    variant="text"
+                    onClick={() => onSelect(row.key)}
+                    sx={{ p: 0, minWidth: 0, fontWeight: 600 }}
+                  >
+                    {labelFor(row.label)}
+                  </Button>
+                ) : (
+                  <Typography variant="body2" fontWeight={600}>{labelFor(row.label)}</Typography>
+                )}
+                <Typography variant="body2" color="text.secondary">
+                  {row.count} receipt{row.count === 1 ? '' : 's'}
+                </Typography>
+              </Stack>
+              <Typography variant="caption" color="text.secondary" component="div">
+                Received {formatCents(row.receivedCents)} · Applied to rent {formatCents(row.receiptAppliedCents)}
+              </Typography>
+              <Typography variant="caption" color="text.secondary" component="div">
+                Credit applied {formatCents(row.creditAppliedCents)} · New credit {formatCents(row.newCreditCents)}
+              </Typography>
+            </Box>
+          ))}
+        </Stack>
+      )}
+    </WorkspaceCard>
+  );
+}
+
+function ExceptionStat({ label, value }: { label: string; value: number }) {
+  return (
+    <Box sx={{ p: 1.25, border: '1px solid', borderColor: 'divider', borderRadius: 1.5, bgcolor: '#F8FAFC' }}>
+      <Typography variant="caption" color="text.secondary" component="div">{label}</Typography>
+      <Typography fontWeight={700} sx={{ fontVariantNumeric: 'tabular-nums' }}>{value}</Typography>
+    </Box>
+  );
+}
+
 function RecordPaymentDialog({
   open,
   initialEstateId,
+  initialTenantId,
   onClose,
   onSaved,
 }: {
   open: boolean;
   initialEstateId: string | null;
+  initialTenantId?: string | null;
   onClose: () => void;
   onSaved: (notice: string) => void;
 }) {
@@ -258,7 +784,10 @@ function RecordPaymentDialog({
   const connectivity = useConnectivity();
   const canReach = connectivity.state === 'online' || connectivity.state === 'syncing' || connectivity.state === 'sync-error';
   const { estates } = useVisibleEstates();
-  const [selection, dispatchSelection] = useReducer(recordPaymentSelectionReducer, initialEstateId, initialRecordPaymentSelection);
+  const [selection, dispatchSelection] = useReducer(
+    recordPaymentSelectionReducer,
+    initialRecordPaymentSelection(initialEstateId, initialTenantId)
+  );
   const { estateId, tenantId, tenancyId } = selection;
   const [amountKes, setAmountKes] = useState('');
   const [reference, setReference] = useState('');
@@ -288,8 +817,17 @@ function RecordPaymentDialog({
     enabled: open && Boolean(estateId),
     staleTime: 30_000,
   });
-  const tenantOptions = tenantsQuery.data ?? [];
-  const selectedTenant = tenantOptions.find((t) => t._id === tenantId) ?? null;
+  const tenantOptions = tenantsQuery.data;
+  const selectedTenant = (tenantOptions ?? []).find((t) => t._id === tenantId) ?? null;
+
+  // If a one-shot preset no longer resolves in this estate, clear it rather
+  // than keeping a tenant id that the operator did not choose here.
+  useEffect(() => {
+    if (!tenantId || !tenantsQuery.isSuccess) return;
+    if (!(tenantOptions ?? []).some((t) => t._id === tenantId)) {
+      dispatchSelection({ type: 'tenant', tenantId: '' });
+    }
+  }, [tenantId, tenantOptions, tenantsQuery.isSuccess]);
 
   const contextQuery = useQuery({
     queryKey: ['payments', 'tenant-context', tenantId, paymentDate],
@@ -379,7 +917,7 @@ function RecordPaymentDialog({
           </TextField>
 
           <Autocomplete
-            options={tenantOptions}
+            options={tenantOptions ?? []}
             value={selectedTenant}
             loading={tenantsQuery.isFetching}
             disabled={!estateId}

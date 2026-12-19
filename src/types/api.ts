@@ -54,6 +54,8 @@ export interface House {
   status: HouseStatus;
   paymentReferences?: string[];
   isActive: boolean;
+  occupancyState?: string;
+  state?: string;
   houseType?: { _id: string; name: string } | null;
   tenant?: { _id: string; name: string; phone?: string; status?: string } | null;
 }
@@ -68,6 +70,8 @@ export interface Tenant {
   status: string;
   moveInDate?: string;
   moveOutDate?: string;
+  smsOptOut?: boolean;
+  smsOptOutAt?: string | null;
 }
 
 export type RentStatus = 'PAID' | 'PARTIAL' | 'UNPAID' | 'OVERPAID';
@@ -222,6 +226,7 @@ export interface RentSummary {
 
 export interface ArrearsRow {
   estateId?: string;
+  estateName?: string | null;
   houseId?: string;
   house?: string;
   tenantId?: string;
@@ -243,11 +248,47 @@ export interface BankTransactionsReport {
   unmatched: number;
 }
 
+export interface SmsReportRecord {
+  id: string;
+  estateId?: string;
+  estateName?: string | null;
+  tenantId?: string | null;
+  tenantName?: string | null;
+  houseId?: string | null;
+  houseNumber?: string | null;
+  type: string;
+  status: string;
+  templateVersion?: string | null;
+  notificationVersion?: string | null;
+  period?: string | null;
+  segments?: number | null;
+  deliveryMode?: string | null;
+  failureReason?: string | null;
+  createdAt: string;
+  sentAt?: string | null;
+  failedAt?: string | null;
+}
+
 export interface SmsReport {
+  period?: string | null;
   sent: number;
   failed: number;
   pending: number;
   unknown: number;
+  total?: number;
+  queued?: number;
+  processing?: number;
+  cancelled?: number;
+  attempted?: number;
+  deliveryRatePercent?: number | null;
+  segments?: number;
+  statementLinked?: number;
+  protectedCount?: number;
+  byStatus?: Record<string, number>;
+  byType?: Record<string, number>;
+  byTemplateVersion?: Record<string, number>;
+  recordCount?: number;
+  records?: SmsReportRecord[];
 }
 
 export interface SmsMessage {
@@ -258,6 +299,12 @@ export interface SmsMessage {
   status: 'queued' | 'processing' | 'sent' | 'failed' | 'unknown' | 'cancelled';
   deliveryMode?: 'STANDARD' | 'G5_PROTECTED';
   dispatchMode?: 'ENABLED' | 'SUPPRESSED';
+  notificationVersion?: string | null;
+  templateVersion?: string | null;
+  statementId?: string | null;
+  statementRevision?: number | null;
+  segmentCount?: number | null;
+  period?: string | null;
   createdAt: string;
   sentAt?: string;
   failureReason?: string | null;

@@ -8,8 +8,9 @@
 // since retrying a financial POST blindly could double-submit.
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { ApiError } from '@/lib/api/client';
+import { bindSyncQueryClient, registerSyncExecutors } from '@/lib/sync/register-executors';
 
 export function AppQueryProvider({ children }: { children: ReactNode }) {
   const [client] = useState(
@@ -32,6 +33,12 @@ export function AppQueryProvider({ children }: { children: ReactNode }) {
         },
       })
   );
+
+  useEffect(() => {
+    bindSyncQueryClient(client);
+    registerSyncExecutors();
+    return () => bindSyncQueryClient(null);
+  }, [client]);
 
   return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
 }

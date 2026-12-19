@@ -9,8 +9,8 @@ export type RecordPaymentSelectionAction =
   | { type: 'estate'; estateId: string }
   | { type: 'tenant'; tenantId: string }
   | { type: 'tenancy'; tenancyId: string };
-export function initialRecordPaymentSelection(estateId: string | null = null): RecordPaymentSelection {
-  return { estateId: estateId ?? '', tenantId: '', tenancyId: '' };
+export function initialRecordPaymentSelection(estateId: string | null = null, tenantId: string | null = null): RecordPaymentSelection {
+  return { estateId: estateId ?? '', tenantId: tenantId ?? '', tenancyId: '' };
 }
 export function recordPaymentSelectionReducer(state: RecordPaymentSelection, action: RecordPaymentSelectionAction): RecordPaymentSelection {
   switch (action.type) {

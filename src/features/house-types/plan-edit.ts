@@ -18,7 +18,7 @@ export function validateEffectivePeriod(period: string, now: Date = new Date()):
 }
 
 const norm = (l: HouseTypeBillingLine) =>
-  `${l.chargeType}|${(l.description ?? '').trim().toLowerCase()}|${l.amountCents}|${l.dueDay ?? ''}`;
+  `${l.chargeType}|${(l.description ?? '').trim().toLowerCase()}|${l.amountCents}|${l.dueDay ?? ''}|${l.billingMethod ?? 'FIXED'}|${(l.unitLabel ?? '').trim().toLowerCase()}`;
 
 /** Order-insensitive comparison of plan lines. */
 export function billingLinesEqual(a: HouseTypeBillingLine[] | undefined, b: HouseTypeBillingLine[] | undefined): boolean {

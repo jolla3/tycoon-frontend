@@ -20,6 +20,8 @@ const KEY: Record<WorkspaceKind, string> = {
 
 /** Optional list-page filter (e.g. payments/reports/sms scoped to an estate). */
 const LIST_SCOPE_ESTATE = 'listScopeEstateId';
+/** One-shot tenant preset for the Record payment dialog (payments page). */
+const LIST_SCOPE_TENANT = 'listScopeTenantId';
 
 export function openWorkspace(
   kind: WorkspaceKind,
@@ -52,6 +54,18 @@ export function readListScopeEstate(): string | null {
   return sessionStorage.getItem(LIST_SCOPE_ESTATE);
 }
 
+export function readListScopeTenant(): string | null {
+  if (typeof window === 'undefined') return null;
+  return sessionStorage.getItem(LIST_SCOPE_TENANT);
+}
+
+export function consumeListScopeTenant(): string | null {
+  if (typeof window === 'undefined') return null;
+  const tenantId = sessionStorage.getItem(LIST_SCOPE_TENANT);
+  if (tenantId) sessionStorage.removeItem(LIST_SCOPE_TENANT);
+  return tenantId;
+}
+
 /** Navigate to a global module while optionally scoping to an estate (no query ids). */
 export function openScopedList(
   href: '/payments' | '/reports' | '/sms' | '/houses' | '/tenants',
@@ -59,5 +73,27 @@ export function openScopedList(
   router: { push: (href: string) => void }
 ) {
   setListScopeEstate(estateId);
+  if (href === '/payments') {
+    if (typeof window !== 'undefined') sessionStorage.removeItem(LIST_SCOPE_TENANT);
+  }
   router.push(href);
+}
+
+/**
+ * Open Money In and let the operator record a payment for a specific tenant
+ * (used by the tenant workspace). Estate and tenant ids stay in sessionStorage,
+ * never in the URL; the payments page consumes the tenant preset once.
+ */
+export function openRecordPayment(
+  estateId: string | null,
+  tenantId: string | null,
+  router: { push: (href: string) => void }
+) {
+  if (typeof window !== 'undefined') {
+    if (estateId) sessionStorage.setItem(LIST_SCOPE_ESTATE, estateId);
+    else sessionStorage.removeItem(LIST_SCOPE_ESTATE);
+    if (tenantId) sessionStorage.setItem(LIST_SCOPE_TENANT, tenantId);
+    else sessionStorage.removeItem(LIST_SCOPE_TENANT);
+  }
+  router.push('/payments');
 }

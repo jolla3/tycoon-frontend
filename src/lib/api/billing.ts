@@ -35,13 +35,25 @@ export interface HouseBillingAccount {
   currentCharges: Array<{
     _id: string;
     chargeType: string;
+    description?: string;
     period: string;
     amountDueCents: number;
+    adjustmentCents?: number;
+    netDueCents?: number;
     amountPaidCents: number;
     balanceCents: number;
     status: string;
     dueDate?: string;
     tenancyId?: string | null;
+    billingMethod?: 'FIXED' | 'METERED' | 'MANUAL';
+    utilityType?: 'WATER' | 'ELECTRICITY' | null;
+    unitLabel?: string | null;
+    readingMilli?: number | null;
+    previousReadingMilli?: number | null;
+    consumptionMilli?: number | null;
+    rateMilliCentsPerUnit?: number | null;
+    rateEffectiveFromPeriod?: string | null;
+    rateVersion?: number | null;
   }>;
   /** CONFIRMED payments only, most recent 100. */
   payments: Payment[];
@@ -75,11 +87,22 @@ export interface HouseBillingAccount {
       chargeType: string;
       description?: string;
       amountDueCents: number;
+      adjustmentCents?: number;
+      netDueCents?: number;
       amountPaidCents: number;
       balanceCents: number;
       status: string;
       dueDate?: string;
       tenancyId?: string | null;
+      billingMethod?: 'FIXED' | 'METERED' | 'MANUAL';
+      utilityType?: 'WATER' | 'ELECTRICITY' | null;
+      unitLabel?: string | null;
+      readingMilli?: number | null;
+      previousReadingMilli?: number | null;
+      consumptionMilli?: number | null;
+      rateMilliCentsPerUnit?: number | null;
+      rateEffectiveFromPeriod?: string | null;
+      rateVersion?: number | null;
     }>;
     /** Open balance per tenancy id, plus an "unattributed" bucket. */
     byTenancy: Record<string, number>;

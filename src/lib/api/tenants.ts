@@ -75,9 +75,162 @@ export interface TenantPaymentHistoryRow {
   appliedToRentCents: number;
   appliedFromCreditCents: number;
   newCreditCents: number;
+  allocations?: Array<{
+    rentChargeId: string;
+    amountCents: number;
+    chargeType: string;
+    period: string;
+    tenancyId: string | null;
+  }>;
+}
+
+export interface TenantTenancyRow {
+  _id: string;
+  houseId: string;
+  houseNumber: string | null;
+  houseStatus?: string | null;
+  houseActive?: boolean;
+  status: string;
+  startAt: string;
+  endAt: string | null;
+  closeReason: string | null;
+  isCurrent: boolean;
+}
+
+export interface TenantStatementRow {
+  _id: string;
+  tenancyId: string;
+  houseId: string | null;
+  period: string;
+  revision: number;
+  reason: string;
+  dueDate: string | null;
+  totals: {
+    billedCents?: number;
+    adjustmentsCents?: number;
+    netDueCents?: number;
+    paidCents?: number;
+    balanceCents?: number;
+    status?: string;
+    [key: string]: unknown;
+  } | null;
+  lineCount: number;
+  createdAt?: string;
+}
+
+export interface TenantAdjustmentRow {
+  _id: string;
+  rentChargeId: string;
+  tenancyId: string;
+  period: string;
+  direction: 'DEBIT' | 'CREDIT' | string;
+  amountCents: number;
+  appliedChargeCents: number;
+  creditCarryCents: number;
+  reasonCode: string;
+  note: string;
+  status: string;
+  createdAt?: string;
+}
+
+export interface TenantUtilityReadingRow {
+  _id: string;
+  houseId: string;
+  houseNumber: string | null;
+  tenancyId: string;
+  utilityType: 'WATER' | 'ELECTRICITY' | string;
+  period: string;
+  kind: string;
+  status: string;
+  readingMilli: number;
+  previousReadingMilli: number | null;
+  consumptionMilli: number | null;
+  readingAt: string | null;
+  approvedAt: string | null;
+  note: string;
+  reason: string;
+  createdAt?: string;
+}
+
+export interface TenantUtilityChargeRow {
+  _id: string;
+  period: string;
+  chargeType: string;
+  utilityType: 'WATER' | 'ELECTRICITY' | string | null;
+  description: string;
+  billingMethod: 'FIXED' | 'METERED' | 'MANUAL' | string;
+  unitLabel: string | null;
+  amountDueCents: number;
+  adjustmentCents: number;
+  netDueCents: number;
+  amountPaidCents: number;
+  balanceCents: number;
+  status: string;
+  readingMilli: number | null;
+  previousReadingMilli: number | null;
+  consumptionMilli: number | null;
+}
+
+export interface TenantUtilityTypeSummary {
+  utilityType: 'WATER' | 'ELECTRICITY' | string;
+  billedCents: number;
+  paidCents: number;
+  outstandingCents: number;
+  chargeCount: number;
+  approvedReadings: number;
+  pendingReadings: number;
+  rejectedReadings: number;
+  readingCount: number;
 }
 
 export interface TenantDetail extends Tenant {
+  smsOptOut?: boolean;
+  smsOptOutAt?: string | null;
+  smsPreference?: {
+    smsOptOut: boolean;
+    smsOptOutAt: string | null;
+    hasPhone: boolean;
+  };
+  tenancies?: TenantTenancyRow[];
+  currentTenancy?: TenantTenancyRow | null;
+  previousTenancies?: TenantTenancyRow[];
+  statements?: TenantStatementRow[];
+  adjustments?: TenantAdjustmentRow[];
+  utilityReadings?: TenantUtilityReadingRow[];
+  utilityCharges?: TenantUtilityChargeRow[];
+  otherCharges?: TenantUtilityChargeRow[];
+  utilitySummary?: {
+    /** All-period totals; `currentPeriod` carries the current period slice. */
+    scope?: 'all_periods';
+    period?: string;
+    approvedReadingCount: number;
+    pendingReadingCount: number;
+    rejectedReadingCount?: number;
+    readingCount?: number;
+    billedCents: number;
+    paidCents: number;
+    outstandingCents: number;
+    chargeCount?: number;
+    currentPeriod?: {
+      scope?: 'current_period';
+      period: string;
+      billedCents: number;
+      paidCents: number;
+      outstandingCents: number;
+      chargeCount: number;
+    };
+    byType?: {
+      WATER: TenantUtilityTypeSummary;
+      ELECTRICITY: TenantUtilityTypeSummary;
+    };
+    other?: {
+      chargeType: string;
+      billedCents: number;
+      paidCents: number;
+      outstandingCents: number;
+      chargeCount: number;
+    };
+  };
   account?: TenantAccount;
   paymentHistory?: TenantPaymentHistoryRow[];
   house?: { _id: string; houseNumber: string; status?: string; houseTypeId?: string } | null;
@@ -88,10 +241,23 @@ export interface TenantDetail extends Tenant {
     _id: string;
     period: string;
     chargeType: string;
+    description?: string;
+    billingMethod?: 'FIXED' | 'METERED' | 'MANUAL';
+    utilityType?: 'WATER' | 'ELECTRICITY' | null;
+    unitLabel?: string | null;
     amountDueCents: number;
+    adjustmentCents?: number;
+    netDueCents?: number;
     amountPaidCents: number;
     balanceCents: number;
     status: string;
+    dueDate?: string | null;
+    readingMilli?: number | null;
+    previousReadingMilli?: number | null;
+    consumptionMilli?: number | null;
+    rateMilliCentsPerUnit?: number | null;
+    rateEffectiveFromPeriod?: string | null;
+    rateVersion?: number | null;
   }>;
   /** May include REVERSED rows. Reversed payments are not collected money. */
   payments?: Array<Pick<Payment, '_id' | 'amountCents' | 'paymentDate' | 'paymentReference' | 'period' | 'houseId'> & { status: PaymentStatus }>;
@@ -101,13 +267,25 @@ export interface TenantDetail extends Tenant {
     message: string;
     status: string;
     type?: string;
+    notificationVersion?: string | null;
+    templateVersion?: string | null;
+    statementId?: string | null;
+    statementRevision?: number | null;
+    segmentCount?: number | null;
     deliveryMode?: 'STANDARD' | 'G5_PROTECTED';
     dispatchMode?: 'ENABLED' | 'SUPPRESSED';
     failureReason?: string | null;
     createdAt?: string;
     sentAt?: string;
   }>;
-  activity?: Array<{ action: string; description?: string; createdAt?: string }>;
+  activity?: Array<{
+    _id?: string;
+    action: string;
+    resource?: string | null;
+    resourceId?: string | null;
+    description?: string;
+    createdAt?: string;
+  }>;
 }
 
 export const tenantsApi = {

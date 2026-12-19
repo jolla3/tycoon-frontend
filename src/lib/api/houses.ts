@@ -6,6 +6,8 @@ export interface HouseListQuery {
   search?: string;
   estateId?: string;
   houseTypeId?: string;
+  /** true = active only; false = inactive only; omitted = all houses. */
+  isActive?: boolean;
   page?: number;
   limit?: number;
 }
@@ -31,12 +33,15 @@ export interface UpdateHouseInput {
 }
 
 export type ChargeType = 'RENT' | 'WATER' | 'ELECTRICITY' | 'OTHER';
+export type BillingMethod = 'FIXED' | 'METERED' | 'MANUAL';
 
 export interface HouseBillingConfig {
   _id: string;
   houseId?: string;
   chargeType: ChargeType;
   description?: string;
+  billingMethod?: BillingMethod;
+  unitLabel?: string | null;
   amountCents: number;
   dueDay?: number;
   frequency?: string;
@@ -61,12 +66,179 @@ export interface HouseBalance {
   period: string;
 }
 
+export type HouseOccupancyState = 'OCCUPIED' | 'VACANT' | 'INACTIVE' | string;
+
+export interface HouseTenancyRow {
+  _id: string;
+  tenantId: string;
+  tenantName: string | null;
+  tenantPhone?: string | null;
+  status: string;
+  startAt: string;
+  endAt: string | null;
+  closeReason: string | null;
+  isCurrent: boolean;
+}
+
+export interface HouseChargeRow {
+  _id: string;
+  period: string;
+  chargeType: string;
+  description: string;
+  status: string;
+  amountDueCents: number;
+  adjustmentCents: number;
+  netDueCents: number;
+  amountPaidCents: number;
+  balanceCents: number;
+  dueDate: string | null;
+  billingMethod: BillingMethod | string;
+  utilityType: 'WATER' | 'ELECTRICITY' | null;
+  unitLabel: string | null;
+  readingMilli: number | null;
+  previousReadingMilli: number | null;
+  consumptionMilli: number | null;
+  rateMilliCentsPerUnit: number | null;
+  rateEffectiveFromPeriod: string | null;
+  rateVersion: number | null;
+  tenancyId: string | null;
+  tenantId: string | null;
+  tenantName: string | null;
+  isCurrentTenancy: boolean;
+  attribution: 'UNATTRIBUTED_LEGACY' | 'CURRENT_TENANCY' | 'PREVIOUS_TENANCY' | string;
+}
+
+export interface HouseReadingRow {
+  _id: string;
+  utilityType: 'WATER' | 'ELECTRICITY' | string;
+  period: string;
+  kind: string;
+  status: string;
+  tenancyId: string;
+  tenantName: string | null;
+  readingMilli: number;
+  previousReadingMilli: number | null;
+  consumptionMilli: number | null;
+  readingAt: string | null;
+  approvedAt: string | null;
+  note: string;
+  reason: string;
+  createdAt: string;
+}
+
+export interface HouseOutstandingReading {
+  utilityType: 'WATER' | 'ELECTRICITY' | string;
+  period: string;
+  reason: 'PENDING_APPROVAL' | 'MISSING_APPROVED_READING' | string;
+  readingId: string | null;
+  readingMilli: number | null;
+}
+
+export interface HousePaymentRow {
+  _id: string;
+  origin: string;
+  status: string;
+  amountCents: number;
+  paymentDate: string;
+  paymentReference: string | null;
+  tenderMethod: string | null;
+  receiptReference: string | null;
+  tenantId: string | null;
+  tenantName: string | null;
+  tenancyId: string | null;
+  period: string | null;
+  isCurrentTenancy: boolean;
+}
+
+export interface HouseMonthlyRow {
+  period: string;
+  billedCents: number;
+  paidCents: number;
+  outstandingCents: number;
+  chargeCount: number;
+  status: string;
+}
+
+export interface HouseUtilityTypeSummary {
+  utilityType: 'WATER' | 'ELECTRICITY' | string;
+  billedCents: number;
+  paidCents: number;
+  outstandingCents: number;
+  chargeCount: number;
+  approvedReadings: number;
+  pendingReadings: number;
+  readingCount: number;
+}
+
+export interface HouseUtilityOtherSummary {
+  chargeType: string;
+  billedCents: number;
+  paidCents: number;
+  outstandingCents: number;
+  chargeCount: number;
+}
+
 export interface HouseDetail extends House {
-  estate?: { _id: string; name: string; address?: string } | null;
-  houseType?: { _id: string; name: string } | null;
+  estate?: { _id: string; name: string; address?: string; currency?: string; defaultDueDay?: number } | null;
+  estateId: string;
+  houseType?: { _id: string; name: string; defaultDueDay?: number; defaultRentCents?: number; billingSmsMode?: string } | null;
   tenant?: { _id: string; name: string; phone?: string; status?: string } | null;
   balance?: HouseBalance;
+  occupancyState?: HouseOccupancyState;
+  state?: HouseOccupancyState;
+  totals?: {
+    billedCents: number;
+    paidCents: number;
+    outstandingCents: number;
+    overdueCents: number;
+    currentPeriodOutstandingCents: number;
+    period: string;
+  };
   billingConfigs?: HouseBillingConfig[];
+  fixedConfigs?: HouseBillingConfig[];
+  meteredConfigs?: HouseBillingConfig[];
+  manualConfigs?: HouseBillingConfig[];
+  tenancies?: HouseTenancyRow[];
+  currentTenancy?: (HouseTenancyRow & {
+    tenant: { _id: string; name: string | null; phone: string | null } | null;
+  }) | null;
+  previousTenancies?: HouseTenancyRow[];
+  charges?: HouseChargeRow[];
+  currentPeriodCharges?: HouseChargeRow[];
+  monthly?: HouseMonthlyRow[];
+  readings?: HouseReadingRow[];
+  readingsSummary?: {
+    total: number;
+    approved: number;
+    pending: number;
+    rejected: number;
+    latestByType: Record<string, HouseReadingRow | undefined>;
+  };
+  outstandingReadings?: HouseOutstandingReading[];
+  payments?: HousePaymentRow[];
+  utilitySummary?: {
+    scope?: 'current_period';
+    period: string;
+    billedCents: number;
+    paidCents: number;
+    outstandingCents: number;
+    chargeCount: number;
+    approvedReadingCount: number;
+    pendingReadingCount: number;
+    byType?: {
+      WATER: HouseUtilityTypeSummary;
+      ELECTRICITY: HouseUtilityTypeSummary;
+    };
+    other?: HouseUtilityOtherSummary;
+    allPeriods?: {
+      scope?: 'all_periods';
+      billedCents: number;
+      paidCents: number;
+      outstandingCents: number;
+      chargeCount: number;
+      other: HouseUtilityOtherSummary;
+    };
+  };
   activity?: Array<{
     _id?: string;
     action: string;

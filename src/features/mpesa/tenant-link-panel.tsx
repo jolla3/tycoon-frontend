@@ -16,6 +16,7 @@ import { Alert, Box, Button, Card, Chip, Skeleton, Stack, TextField, Typography 
 import { mpesaCollectionApi, buildPayLink, type MpesaLink } from '@/lib/api/mpesa-collection';
 import { ApiError } from '@/lib/api/client';
 import { ProductEntitlementBlocked, isProductNotEntitled } from '@/components/feedback/product-entitlement-blocked';
+import { ConfirmDialog } from '@/components/feedback/confirm-dialog';
 import { dateFormat } from '@/lib/dates/period';
 import { mpesaKeys } from '@/lib/query/keys';
 import { useSession } from '@/features/auth/session-context';
@@ -39,6 +40,7 @@ export function TenantMpesaLinkPanel({ tenantId }: { tenantId: string }) {
   const [copied, setCopied] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [confirmAction, setConfirmAction] = useState<'rotate' | 'revoke' | null>(null);
 
   const { data, isLoading, error } = useQuery({
     queryKey: mpesaKeys.link(tenantId),
@@ -137,7 +139,10 @@ export function TenantMpesaLinkPanel({ tenantId }: { tenantId: string }) {
           variant="outlined"
           disabled={!canReach || busy}
           onClick={() => {
-            if (hasActive && !window.confirm('Rotate this link? The current link stops working immediately and the tenant needs the new one.')) return;
+            if (hasActive) {
+              setConfirmAction('rotate');
+              return;
+            }
             issue.mutate();
           }}
         >
@@ -147,12 +152,39 @@ export function TenantMpesaLinkPanel({ tenantId }: { tenantId: string }) {
           <Button
             color="warning"
             disabled={!canReach || busy}
-            onClick={() => { if (window.confirm('Revoke this link? The tenant will no longer be able to submit messages with it.')) revoke.mutate(); }}
+            onClick={() => setConfirmAction('revoke')}
           >
             {revoke.isPending ? 'Revoking…' : 'Revoke'}
           </Button>
         ) : null}
       </Stack>
+      <ConfirmDialog
+        open={confirmAction === 'rotate'}
+        title="Rotate submission link?"
+        description="The current link stops working immediately and the tenant needs the new one."
+        confirmLabel="Rotate link"
+        color="warning"
+        confirming={issue.isPending}
+        onConfirm={() => {
+          setConfirmAction(null);
+          issue.mutate();
+        }}
+        onClose={() => setConfirmAction(null)}
+      />
+      <ConfirmDialog
+        open={confirmAction === 'revoke'}
+        title="Revoke submission link?"
+        description="The tenant will no longer be able to submit messages with this link."
+        confirmLabel="Revoke link"
+        color="error"
+        confirmationPhrase="REVOKE"
+        confirming={revoke.isPending}
+        onConfirm={() => {
+          setConfirmAction(null);
+          revoke.mutate();
+        }}
+        onClose={() => setConfirmAction(null)}
+      />
     </Card>
   );
 }

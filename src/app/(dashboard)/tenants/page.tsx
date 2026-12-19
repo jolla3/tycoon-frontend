@@ -1,7 +1,7 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { openWorkspace } from '@/lib/navigation/workspace';
+import { openWorkspace, readListScopeEstate, setListScopeEstate } from '@/lib/navigation/workspace';
 
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -38,6 +38,11 @@ export default function TenantsPage() {
   const [selected, setSelected] = useState<Tenant | null>(null);
   const [editOpen, setEditOpen] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
+
+  useEffect(() => {
+    const scopedEstate = readListScopeEstate();
+    if (scopedEstate) setEstateId(scopedEstate);
+  }, []);
 
   // House types and houses are estate-scoped server-side and keyed by estate, so the
   // filter options always belong to the selected estate.
@@ -110,7 +115,20 @@ export default function TenantsPage() {
 
       <Card sx={{ p: 2, mb: 2 }}>
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5} flexWrap="wrap" useFlexGap>
-          <Select size="small" displayEmpty value={estateId} onChange={(e) => { setEstateId(e.target.value); setHouseTypeFilter(''); setHouseFilter(''); }} sx={{ minWidth: 160 }}>
+          <Select
+            size="small"
+            displayEmpty
+            value={estateId}
+            onChange={(e) => {
+              const next = e.target.value;
+              setEstateId(next);
+              setListScopeEstate(next || null);
+              setHouseTypeFilter('');
+              setHouseFilter('');
+            }}
+            inputProps={{ 'aria-label': 'Filter tenants by estate' }}
+            sx={{ minWidth: 160 }}
+          >
             <MenuItem value="">All estates</MenuItem>
             {estates?.map((e) => (
               <MenuItem key={e._id} value={e._id}>

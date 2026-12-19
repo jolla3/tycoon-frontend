@@ -1,9 +1,13 @@
 import { apiClient, type QueryValue } from './client';
 import type { ChargeSlice } from '@/types/financial';
+import type { BillingMethod } from './houses';
+export type { BillingMethod };
 
 export interface HouseTypeBillingLine {
   chargeType: 'RENT' | 'WATER' | 'ELECTRICITY' | 'OTHER';
   description?: string;
+  billingMethod?: BillingMethod;
+  unitLabel?: string | null;
   amountCents: number;
   dueDay?: number;
 }

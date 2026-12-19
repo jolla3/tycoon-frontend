@@ -1,459 +1,312 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Alert } from '@mui/material';
-import { subscriptionApi } from '@/lib/api/subscription';
-import { bankingGate } from '@/features/reports/banking-gate';
-import {
-  Card,
-  CardContent,
-  Grid,
-  Typography,
-  Box,
-  Stack,
-  Chip,
-  Table,
-  TableHead,
-  TableRow,
-  TableCell,
-  TableBody,
-  Tabs,
-  Tab,
-} from '@mui/material';
-import {
-  PieChart,
-  Pie,
-  Cell,
-  ResponsiveContainer,
-  Tooltip,
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Legend,
-} from 'recharts';
+import { Box, Chip, MenuItem, Stack, Tab, Tabs, TextField } from '@mui/material';
+import { Lock } from 'lucide-react';
 import { PageHeader } from '@/components/layout/page-header';
 import { PeriodSelector } from '@/components/ui/period-selector';
-import { CardSkeleton } from '@/components/feedback/card-skeleton';
-import { ErrorState } from '@/components/feedback/error-state';
 import { FreshnessBadge } from '@/components/data-display/freshness-badge';
-import { reportsApi, type ManagementReport } from '@/lib/api/reports';
+import {
+  reportsApi,
+  type BankingOperationalReport,
+  type ManagementReport,
+  type MpesaOperationalReport,
+  type PaymentReportRow,
+  type UtilitiesReport,
+} from '@/lib/api/reports';
+import type { SmsReport } from '@/types/api';
 import { usePeriod } from '@/features/dashboard/period-context';
-import { formatCents, formatNumber, formatMaybeNumber, formatMaybeCents } from '@/lib/formatting/currency';
-import { useCachedQuery } from '@/hooks/use-cached-query';
 import { useSession } from '@/features/auth/session-context';
 import { identityKeyFromUser } from '@/lib/session/local-session-marker';
+import { useCapabilities } from '@/features/capabilities/capability-context';
+import { useVisibleEstates } from '@/features/estates/use-visible-estates';
+import { useCachedQuery } from '@/hooks/use-cached-query';
 import { readListScopeEstate, setListScopeEstate } from '@/lib/navigation/workspace';
-
-const STATUS_COLORS = { paid: '#22C55E', partial: '#F59E0B', unpaid: '#EF4444' };
+import {
+  operationsEntitlements,
+  reportTabsFor,
+  resolveReportTab,
+  utilitySections,
+  type ReportTabId,
+} from '@/features/reports/reports-v2';
+import { OverviewTab } from '@/features/reports/tabs/overview-tab';
+import { FinancialTab } from '@/features/reports/tabs/financial-tab';
+import { ArrearsTab } from '@/features/reports/tabs/arrears-tab';
+import { OccupancyTab } from '@/features/reports/tabs/occupancy-tab';
+import { UtilitiesTab } from '@/features/reports/tabs/utilities-tab';
+import { BankingTab } from '@/features/reports/tabs/banking-tab';
+import { MpesaTab } from '@/features/reports/tabs/mpesa-tab';
+import { SmsTab } from '@/features/reports/tabs/sms-tab';
+import { ExportsTab } from '@/features/reports/tabs/exports-tab';
 
 export default function ReportsPage() {
   const { period } = usePeriod();
   const { user } = useSession();
   const identity = user ? identityKeyFromUser(user) : 'anon';
+  const { canUseProduct, status: capabilityStatus } = useCapabilities();
+  const { estates } = useVisibleEstates();
+  const capabilitiesReady = capabilityStatus === 'ready';
+
   const [estateScope, setEstateScope] = useState<string | null>(null);
-  const [tab, setTab] = useState(0);
-  // Keyed by identity (client + user) so a client switch never reuses another client's entitlement.
-  const subscription = useQuery({
-    queryKey: ['subscription', identity],
-    queryFn: () => subscriptionApi.get(),
-    retry: false,
-  });
-  const gate = bankingGate(subscription);
-  const banking = gate === 'enabled';
+  const [scopeReady, setScopeReady] = useState(false);
+  const [tab, setTabState] = useState<ReportTabId>('overview');
 
   useEffect(() => {
     setEstateScope(readListScopeEstate());
+    setScopeReady(true);
+    const applyHash = () => {
+      const resolved = resolveReportTab(window.location.hash);
+      if (resolved) setTabState(resolved);
+    };
+    applyHash();
+    window.addEventListener('hashchange', applyHash);
+    return () => window.removeEventListener('hashchange', applyHash);
   }, []);
 
+  useEffect(() => {
+    if (!estates || !estateScope) return;
+    if (!estates.some((estate) => String(estate._id) === estateScope)) {
+      setListScopeEstate(null);
+      setEstateScope(null);
+    }
+  }, [estates, estateScope]);
+
+  const selectTab = useCallback((next: ReportTabId) => {
+    setTabState(next);
+    if (typeof window !== 'undefined') {
+      const nextHash = `#${next}`;
+      if (window.location.hash !== nextHash) {
+        window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}${nextHash}`);
+      }
+    }
+  }, []);
+
+  const changeEstate = (value: string) => {
+    const next = value || null;
+    setEstateScope(next);
+    setListScopeEstate(next);
+  };
+
+  const tabs = reportTabsFor(canUseProduct);
+  const { banking: bankingEnabled, mpesa: mpesaEnabled } = operationsEntitlements(canUseProduct);
+  const estateParam = estateScope ?? undefined;
+  const month = period.period;
+  const scopeLabel = estateScope
+    ? (estates?.find((e) => String(e._id) === estateScope)?.name ?? 'Selected estate')
+    : 'All accessible estates';
+
+  // Canonical management report drives Overview, Financial, Arrears and Occupancy.
   const report = useCachedQuery(
-    `${identity}:reports:management:${period.period}`,
-    ['reports', 'management', identity, period.period],
-    () => reportsApi.management(period.period)
+    `${identity}:reports:management:${month}:${estateScope ?? 'all'}`,
+    ['reports', 'management', identity, month, estateScope],
+    () => reportsApi.management(month, estateParam),
+    { enabled: scopeReady }
   );
-
   const data = report.data as ManagementReport | undefined;
-  const arrearsRows = useMemo(
-    () =>
-      (data?.arrears ?? []).filter((row) =>
-        estateScope ? String(row.estateId) === estateScope : true
-      ),
-    [data?.arrears, estateScope]
-  );
 
-  // Billed-vs-paid figures come from the backend as-is. A missing figure stays missing.
-  const bvp = data?.billedVsPaid;
-  const total = bvp?.total;
-  const billed = total?.billedCents;
-  const paid = total?.paidCents;
-  const outstanding = total?.balanceCents;
-  const prevArrears = bvp?.previousArrearsCents;
-  const statusSlices = [
-    { name: 'Paid', value: data?.status?.paid, color: STATUS_COLORS.paid },
-    { name: 'Partial', value: data?.status?.partial, color: STATUS_COLORS.partial },
-    { name: 'Unpaid', value: data?.status?.unpaid, color: STATUS_COLORS.unpaid },
-  ].flatMap((x) => (typeof x.value === 'number' ? [{ name: x.name, value: x.value, color: x.color }] : []));
-  const collectionRate = typeof data?.rent?.collectionRatePercent === 'number' ? data.rent.collectionRatePercent : null;
+  const utilitiesQuery = useQuery({
+    queryKey: ['reports', 'utilities', identity, month, estateScope],
+    queryFn: () => reportsApi.utilities(month, estateParam),
+    enabled: scopeReady,
+    retry: false,
+  });
+  const utilitiesData: UtilitiesReport | undefined = utilitiesQuery.data;
+
+  const smsQuery = useQuery({
+    queryKey: ['reports', 'sms', identity, month, estateScope],
+    queryFn: () => reportsApi.sms(month, estateParam),
+    enabled: scopeReady,
+    retry: false,
+  });
+  const smsData: SmsReport | undefined = smsQuery.data;
+
+  // Payment records are only needed by Financial and Exports.
+  const paymentsQuery = useQuery({
+    queryKey: ['reports', 'payments', identity, month, estateScope],
+    queryFn: () => reportsApi.payments({ period: month, estateId: estateParam, limit: 100 }),
+    enabled: scopeReady && (tab === 'financial' || tab === 'exports'),
+    retry: false,
+  });
+  const paymentsData: PaymentReportRow[] | undefined = paymentsQuery.data;
+
+  // Product-gated operational endpoints are only requested once entitlements are
+  // resolved, enabled, and the gated tab (or Exports) is open.
+  const mpesaQuery = useQuery({
+    queryKey: ['reports', 'mpesa', identity, month, estateScope],
+    queryFn: () => reportsApi.mpesa(month, estateParam),
+    enabled: capabilitiesReady && mpesaEnabled && scopeReady && (tab === 'mpesa' || tab === 'exports'),
+    retry: false,
+  });
+  const bankingQuery = useQuery({
+    queryKey: ['reports', 'banking', identity, month, estateScope],
+    queryFn: () => reportsApi.banking(month, estateParam),
+    enabled: capabilitiesReady && bankingEnabled && scopeReady && (tab === 'banking' || tab === 'exports'),
+    retry: false,
+  });
+  const mpesaData: MpesaOperationalReport | undefined = mpesaQuery.data;
+  const bankingData: BankingOperationalReport | undefined = bankingQuery.data;
+  const utilitySectionsData = utilitySections(utilitiesData);
 
   return (
     <>
       <PageHeader
         title="Reports"
-        description="Management reporting — portfolio, revenue, arrears, occupancy, banking, SMS"
+        description={`Decision-ready reporting for ${period.label}. Every figure is computed by the authoritative reporting service for the selected estate scope and reporting month (${month}); unavailable or unentitled data is explained rather than shown as zero.`}
         actions={
-          <Stack direction="row" spacing={1} alignItems="center">
-            {estateScope ? (
-              <Chip
-                size="small"
-                label="Arrears list filtered to one estate"
-                onDelete={() => {
-                  setListScopeEstate(null);
-                  setEstateScope(null);
-                }}
-              />
-            ) : null}
-            <PeriodSelector />
+          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.25} alignItems={{ sm: 'flex-start' }}>
+            <TextField
+              select
+              size="small"
+              label="Estate scope"
+              value={estateScope ?? ''}
+              onChange={(event) => changeEstate(String(event.target.value))}
+              sx={{ minWidth: 210, bgcolor: 'background.paper' }}
+              SelectProps={{ MenuProps: { PaperProps: { sx: { maxHeight: 320 } } } }}
+            >
+              <MenuItem value="">All accessible estates</MenuItem>
+              {(estates ?? []).map((estate) => (
+                <MenuItem key={String(estate._id)} value={String(estate._id)}>
+                  {estate.name}
+                </MenuItem>
+              ))}
+            </TextField>
+            <Box sx={{ bgcolor: 'background.paper', borderRadius: 1.5 }}>
+              <PeriodSelector />
+            </Box>
           </Stack>
         }
       />
 
-      {report.freshness !== 'live' && data ? (
-        <Box sx={{ mb: 1.5 }}>
-          <FreshnessBadge freshness={report.freshness} cachedAt={report.cachedAt} />
-        </Box>
-      ) : null}
-      {report.error && !data ? <ErrorState error={report.error} /> : null}
-      {report.isLoading && !data ? <CardSkeleton lines={8} /> : null}
+      <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap sx={{ mb: 1.5 }}>
+        <Chip size="small" label={`Reporting month: ${month}`} variant="outlined" />
+        <Chip
+          size="small"
+          label={estateScope ? `Estate: ${estates?.find((e) => String(e._id) === estateScope)?.name ?? estateScope}` : 'Scope: all accessible estates'}
+          variant="outlined"
+        />
+        {report.freshness !== 'live' && data ? <FreshnessBadge freshness={report.freshness} cachedAt={report.cachedAt} /> : null}
+      </Stack>
 
-      {data ? (
-        <>
-          <Grid container spacing={2} sx={{ mb: 2 }}>
-            <Kpi label="Estates" value={formatMaybeNumber(data.portfolio?.estateCount)} />
-            <Kpi label="Houses" value={formatMaybeNumber(data.portfolio?.houseCount)} />
-            <Kpi
-              label="Occupancy"
-              value={
-                data.portfolio?.occupancyRatePercent != null
-                  ? `${data.portfolio.occupancyRatePercent}%`
-                  : '—'
-              }
-            />
-            <Kpi label="Tenants" value={formatMaybeNumber(data.portfolio?.tenantCount)} />
-            <Kpi label="Billed (period charges)" value={formatMaybeCents(billed)} />
-            <Kpi label="Collected (period charges)" value={formatMaybeCents(paid)} />
-            <Kpi label="Open charges (period)" value={formatMaybeCents(outstanding)} />
-            <Kpi label="Collection rate" value={collectionRate != null ? `${collectionRate}%` : 'Not available'} />
-            <Kpi label="Charges from earlier periods (open)" value={formatMaybeCents(prevArrears)} />
-            {banking ? <Kpi label="Unmatched bank (all time)" value={formatMaybeNumber(data.bank?.unmatchedAllTime)} /> : null}
-          </Grid>
+      <Tabs
+        value={tab}
+        onChange={(_, value: ReportTabId) => selectTab(value)}
+        sx={{ mb: 2.5, borderBottom: '1px solid', borderColor: 'divider' }}
+        variant="scrollable"
+        scrollButtons="auto"
+        allowScrollButtonsMobile
+        aria-label="Report sections"
+      >
+        {tabs.map((t) => (
+          <Tab
+            key={t.id}
+            value={t.id}
+            id={`report-tab-${t.id}`}
+            aria-controls={`report-panel-${t.id}`}
+            aria-label={t.locked ? `${t.label} (subscription required)` : t.label}
+            label={t.label}
+            icon={t.locked ? <Lock size={13} aria-hidden="true" /> : undefined}
+            iconPosition="start"
+            sx={{ minHeight: 44, textTransform: 'none', fontWeight: 600 }}
+          />
+        ))}
+      </Tabs>
 
-          <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ mb: 2 }} variant="scrollable">
-            <Tab label="Revenue" />
-            <Tab label="Arrears" />
-            <Tab label="Occupancy" />
-            <Tab label={banking ? 'Banking / SMS' : 'SMS'} />
-          </Tabs>
+      <Box role="tabpanel" id={`report-panel-${tab}`} aria-labelledby={`report-tab-${tab}`}>
+        {tab === 'overview' ? (
+          <OverviewTab
+            data={data}
+            loading={report.isLoading}
+            error={report.error}
+            canUseProduct={canUseProduct}
+            utilitySectionsData={utilitySectionsData}
+            onNavigate={selectTab}
+          />
+        ) : null}
 
-          {tab === 0 && (
-            <Grid container spacing={2}>
-              <Grid item xs={12} md={5}>
-                <Card>
-                  <CardContent>
-                    <Typography variant="subtitle1" sx={{ mb: 1 }}>
-                      Charge status — {period.label}
-                    </Typography>
-                    {statusSlices.length === 0 ? <Typography variant="body2" color="text.secondary">Charge status counts are not available.</Typography> : (
-                    <Box sx={{ height: 260 }}>
-                      <ResponsiveContainer width="100%" height="100%">
-                        <PieChart>
-                          <Pie
-                            data={statusSlices}
-                            dataKey="value"
-                            nameKey="name"
-                            outerRadius={90}
-                            label
-                          >
-                            {statusSlices.map((slice) => (
-                              <Cell key={slice.name} fill={slice.color} />
-                            ))}
-                          </Pie>
-                          <Tooltip />
-                          <Legend />
-                        </PieChart>
-                      </ResponsiveContainer>
-                    </Box>
-                    )}
-                  </CardContent>
-                </Card>
-              </Grid>
-              <Grid item xs={12} md={7}>
-                <Card>
-                  <CardContent>
-                    <Typography variant="subtitle1" sx={{ mb: 1 }}>
-                      Billed vs collected by estate (KES)
-                    </Typography>
-                    <Box sx={{ height: 260 }}>
-                      {(data.byEstate?.length ?? 0) === 0 ? (
-                        <Typography color="text.secondary" variant="body2">
-                          No estate data for this period.
-                        </Typography>
-                      ) : (
-                        <ResponsiveContainer width="100%" height="100%">
-                          <BarChart
-                            data={(data.byEstate ?? []).map((e) => ({
-                              name: e.name.length > 12 ? `${e.name.slice(0, 10)}…` : e.name,
-                              Billed: Math.round(e.billedCents / 100),
-                              Collected: Math.round(e.collectedCents / 100),
-                            }))}
-                          >
-                            <CartesianGrid strokeDasharray="3 3" />
-                            <XAxis dataKey="name" tick={{ fontSize: 11 }} />
-                            <YAxis tick={{ fontSize: 11 }} />
-                            <Tooltip />
-                            <Legend />
-                            <Bar dataKey="Billed" fill="#64748b" />
-                            <Bar dataKey="Collected" fill="#16a34a" />
-                          </BarChart>
-                        </ResponsiveContainer>
-                      )}
-                    </Box>
-                  </CardContent>
-                </Card>
-              </Grid>
-              <Grid item xs={12}>
-                <Card>
-                  <CardContent>
-                    <Typography variant="subtitle1" sx={{ mb: 1 }}>
-                      House type comparison
-                    </Typography>
-                    <Table size="small">
-                      <TableHead>
-                        <TableRow>
-                          <TableCell>Type</TableCell>
-                          <TableCell align="right">Houses</TableCell>
-                          <TableCell align="right">Occupied</TableCell>
-                          <TableCell align="right">Billed</TableCell>
-                          <TableCell align="right">Collected</TableCell>
-                        </TableRow>
-                      </TableHead>
-                      <TableBody>
-                        {(data.byHouseType ?? []).map((r) => (
-                          <TableRow key={r.name}>
-                            <TableCell>{r.name}</TableCell>
-                            <TableCell align="right">{r.houses}</TableCell>
-                            <TableCell align="right">{r.occupied}</TableCell>
-                            <TableCell align="right">{formatCents(r.billedCents)}</TableCell>
-                            <TableCell align="right">{formatCents(r.collectedCents)}</TableCell>
-                          </TableRow>
-                        ))}
-                        {(data.byHouseType?.length ?? 0) === 0 ? (
-                          <TableRow>
-                            <TableCell colSpan={5}>
-                              <Typography color="text.secondary" variant="body2">
-                                No house type metrics.
-                              </Typography>
-                            </TableCell>
-                          </TableRow>
-                        ) : null}
-                      </TableBody>
-                    </Table>
-                  </CardContent>
-                </Card>
-              </Grid>
-            </Grid>
-          )}
+        {tab === 'financial' ? (
+          <FinancialTab
+            data={data}
+            loading={report.isLoading}
+            error={report.error}
+            payments={paymentsData}
+            paymentsLoading={paymentsQuery.isLoading}
+            paymentsError={paymentsQuery.error}
+            scopeLabel={scopeLabel}
+          />
+        ) : null}
 
-          {tab === 1 && (
-            <Card>
-              <CardContent>
-                <Typography variant="subtitle1" sx={{ mb: 1 }}>
-                  Open charge balances (RentCharge) — {arrearsRows.length} rows
-                </Typography>
-                <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1 }}>
-                  Charge-level open balances from rent charge records. They are not ledger-authoritative tenant arrears, do not net tenant credit, and may include charges from earlier tenancies. Open a tenant workspace for the tenant&apos;s own figures.
-                </Typography>
-                <Box sx={{ overflowX: 'auto' }}>
-                  <Table size="small">
-                    <TableHead>
-                      <TableRow>
-                        <TableCell>Tenant</TableCell>
-                        <TableCell>House</TableCell>
-                        <TableCell>Period</TableCell>
-                        <TableCell>Type</TableCell>
-                        <TableCell align="right">Due</TableCell>
-                        <TableCell align="right">Paid</TableCell>
-                        <TableCell align="right">Balance</TableCell>
-                        <TableCell>Status</TableCell>
-                      </TableRow>
-                    </TableHead>
-                    <TableBody>
-                      {arrearsRows.slice(0, 100).map((row, i) => (
-                        <TableRow key={`${row.houseId}-${row.period}-${row.chargeType}-${i}`}>
-                          <TableCell>{row.tenant || '—'}</TableCell>
-                          <TableCell>{row.house || '—'}</TableCell>
-                          <TableCell>{row.period}</TableCell>
-                          <TableCell>{row.chargeType || 'RENT'}</TableCell>
-                          <TableCell align="right">{formatMaybeCents(row.dueCents)}</TableCell>
-                          <TableCell align="right">{formatMaybeCents(row.paidCents)}</TableCell>
-                          <TableCell align="right">{formatMaybeCents(row.balanceCents)}</TableCell>
-                          <TableCell>
-                            <Chip size="small" label={row.status} variant="outlined" />
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                      {arrearsRows.length === 0 ? (
-                        <TableRow>
-                          <TableCell colSpan={8}>
-                            <Typography color="text.secondary" variant="body2">
-                              No open charge balances.
-                            </Typography>
-                          </TableCell>
-                        </TableRow>
-                      ) : null}
-                    </TableBody>
-                  </Table>
-                </Box>
-              </CardContent>
-            </Card>
-          )}
+        {tab === 'arrears' ? (
+          <ArrearsTab data={data} loading={report.isLoading} error={report.error} />
+        ) : null}
 
-          {tab === 2 && (
-            <Grid container spacing={2}>
-              <Grid item xs={12} md={6}>
-                <Card sx={{ p: 2 }}>
-                  <Typography variant="subtitle1" sx={{ mb: 1 }}>
-                    Occupancy by estate
-                  </Typography>
-                  <Table size="small">
-                    <TableHead>
-                      <TableRow>
-                        <TableCell>Estate</TableCell>
-                        <TableCell align="right">Houses</TableCell>
-                        <TableCell align="right">Occupied</TableCell>
-                        <TableCell align="right">Vacant</TableCell>
-                        <TableCell align="right">Tenants</TableCell>
-                      </TableRow>
-                    </TableHead>
-                    <TableBody>
-                      {(data.byEstate ?? []).map((e) => (
-                        <TableRow key={String(e.estateId)}>
-                          <TableCell>{e.name}</TableCell>
-                          <TableCell align="right">{e.houses}</TableCell>
-                          <TableCell align="right">{e.occupied}</TableCell>
-                          <TableCell align="right">{e.vacant}</TableCell>
-                          <TableCell align="right">{formatMaybeNumber(e.tenants)}</TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </Card>
-              </Grid>
-              <Grid item xs={12} md={6}>
-                <Card sx={{ p: 2 }}>
-                  <Typography variant="subtitle1" sx={{ mb: 1 }}>
-                    Occupancy by house type
-                  </Typography>
-                  <Table size="small">
-                    <TableHead>
-                      <TableRow>
-                        <TableCell>Type</TableCell>
-                        <TableCell align="right">Houses</TableCell>
-                        <TableCell align="right">Occupied</TableCell>
-                        <TableCell align="right">Vacant</TableCell>
-                      </TableRow>
-                    </TableHead>
-                    <TableBody>
-                      {(data.byHouseType ?? []).map((e) => (
-                        <TableRow key={e.name}>
-                          <TableCell>{e.name}</TableCell>
-                          <TableCell align="right">{e.houses}</TableCell>
-                          <TableCell align="right">{e.occupied}</TableCell>
-                          <TableCell align="right">{e.vacant}</TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </Card>
-              </Grid>
-            </Grid>
-          )}
+        {tab === 'occupancy' ? (
+          <OccupancyTab data={data} loading={report.isLoading} error={report.error} />
+        ) : null}
 
-          {tab === 3 && (
-            <Grid container spacing={2}>
-              {banking ? (
-              <Grid item xs={12} md={6}>
-                <Card sx={{ p: 2 }}>
-                  <Typography variant="subtitle1" sx={{ mb: 1 }}>
-                    Banking — period {period.label}
-                  </Typography>
-                  <Stack spacing={1}>
-                    <Row label="Credits" value={formatMaybeCents(data.bank?.creditsCents)} />
-                    <Row label="Debits" value={formatMaybeCents(data.bank?.debitsCents)} />
-                    <Row label="Matched (period)" value={formatMaybeNumber(data.bank?.matched)} />
-                    <Row label="Unmatched (period)" value={formatMaybeNumber(data.bank?.unmatched)} />
-                    <Row label="Unmatched (all time)" value={formatMaybeNumber(data.bank?.unmatchedAllTime)} />
-                  </Stack>
-                </Card>
-              </Grid>
-              ) : gate === 'unknown' ? (
-              <Grid item xs={12} md={6}>
-                <Alert severity="info">
-                  {subscription.isLoading ? 'Checking banking access…' : 'Banking figures are hidden because banking access could not be confirmed.'}
-                </Alert>
-              </Grid>
-              ) : null}
-              <Grid item xs={12} md={6}>
-                <Card sx={{ p: 2 }}>
-                  <Typography variant="subtitle1" sx={{ mb: 1 }}>
-                    SMS activity
-                  </Typography>
-                  <Stack spacing={1}>
-                    <Row label="Sent" value={formatMaybeNumber(data.sms?.sent)} />
-                    <Row label="Failed" value={formatMaybeNumber(data.sms?.failed)} />
-                    <Row label="Pending / queued" value={formatMaybeNumber(data.sms?.pending)} />
-                    <Row label="Unknown" value={formatMaybeNumber(data.sms?.unknown)} />
-                  </Stack>
-                  <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>
-                    Counts reflect stored message records, not fabricated delivery rates.
-                  </Typography>
-                </Card>
-              </Grid>
-            </Grid>
-          )}
-        </>
-      ) : null}
+        {tab === 'utilities' ? (
+          <UtilitiesTab
+            data={utilitiesData}
+            loading={utilitiesQuery.isLoading}
+            error={utilitiesQuery.error}
+            period={month}
+            scopeLabel={scopeLabel}
+          />
+        ) : null}
+
+        {tab === 'banking' ? (
+          <BankingTab
+            enabled={bankingEnabled}
+            capabilitiesReady={capabilitiesReady}
+            capabilityStatus={capabilityStatus}
+            data={bankingData}
+            loading={bankingQuery.isLoading}
+            error={bankingQuery.error}
+            period={month}
+            scopeLabel={scopeLabel}
+          />
+        ) : null}
+
+        {tab === 'mpesa' ? (
+          <MpesaTab
+            enabled={mpesaEnabled}
+            capabilitiesReady={capabilitiesReady}
+            capabilityStatus={capabilityStatus}
+            data={mpesaData}
+            loading={mpesaQuery.isLoading}
+            error={mpesaQuery.error}
+            period={month}
+            scopeLabel={scopeLabel}
+          />
+        ) : null}
+
+        {tab === 'sms' ? (
+          <SmsTab data={smsData} loading={smsQuery.isLoading} error={smsQuery.error} period={month} scopeLabel={scopeLabel} />
+        ) : null}
+
+        {tab === 'exports' ? (
+          <ExportsTab
+            period={month}
+            scopeLabel={scopeLabel}
+            management={data}
+            managementLoading={report.isLoading}
+            utilities={utilitiesData}
+            utilitiesLoading={utilitiesQuery.isLoading}
+            sms={smsData}
+            smsLoading={smsQuery.isLoading}
+            payments={paymentsData}
+            paymentsLoading={paymentsQuery.isLoading}
+            paymentsError={paymentsQuery.error}
+            mpesa={mpesaData}
+            mpesaLoading={mpesaQuery.isLoading}
+            mpesaEnabled={mpesaEnabled}
+            banking={bankingData}
+            bankingLoading={bankingQuery.isLoading}
+            bankingEnabled={bankingEnabled}
+            capabilitiesReady={capabilitiesReady}
+          />
+        ) : null}
+      </Box>
     </>
-  );
-}
-
-function Kpi({ label, value }: { label: string; value: string }) {
-  return (
-    <Grid item xs={6} sm={4} md={2.4}>
-      <Card>
-        <CardContent sx={{ py: 1.5, '&:last-child': { pb: 1.5 } }}>
-          <Typography variant="caption" color="text.secondary">
-            {label}
-          </Typography>
-          <Typography fontWeight={700} sx={{ fontFamily: '"IBM Plex Mono", monospace' }}>
-            {value}
-          </Typography>
-        </CardContent>
-      </Card>
-    </Grid>
-  );
-}
-
-function Row({ label, value }: { label: string; value: string }) {
-  return (
-    <Stack direction="row" justifyContent="space-between">
-      <Typography variant="body2" color="text.secondary">
-        {label}
-      </Typography>
-      <Typography variant="body2" fontWeight={600}>
-        {value}
-      </Typography>
-    </Stack>
   );
 }

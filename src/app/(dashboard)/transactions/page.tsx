@@ -1,7 +1,6 @@
 'use client';
 
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
 import { Alert, Card, Stack, Select, MenuItem, Pagination, Box, Typography, Chip } from '@mui/material';
 import { ArrowLeftRight } from 'lucide-react';
 import Link from 'next/link';
@@ -12,7 +11,7 @@ import { FreshnessBadge } from '@/components/data-display/freshness-badge';
 import { transactionsApi } from '@/lib/api/transactions';
 import { mpesaTransactionsApi, type MpesaTransactionRow, type MpesaVerificationState, type MpesaPostingState, type MpesaAllocationState } from '@/lib/api/mpesa-transactions';
 import { allocationLabel, allocationReasonText } from '@/features/mpesa/allocation-state';
-import { subscriptionApi } from '@/lib/api/subscription';
+import { useCapabilities } from '@/features/capabilities/capability-context';
 import { formatCents } from '@/lib/formatting/currency';
 import { dateFormat } from '@/lib/dates/period';
 import { useVisibleEstates } from '@/features/estates/use-visible-estates';
@@ -47,15 +46,10 @@ export default function TransactionsPage() {
   const [page, setPage] = useState(1);
   const { period } = usePeriod();
 
-  const subscription = useQuery({
-    queryKey: ['subscription', identity],
-    queryFn: () => subscriptionApi.get(),
-    retry: false,
-  });
-  const products = subscription.data?.subscription?.products ?? [];
-  const hasBanking = products.includes('BANKING');
-  const hasMpesa = products.includes('MPESA');
-  const source: TransactionSource | null = products.includes(preferredSource)
+  const { canUseProduct, isLoading: capabilitiesLoading, isError: capabilitiesError } = useCapabilities();
+  const hasBanking = canUseProduct('BANKING');
+  const hasMpesa = canUseProduct('MPESA');
+  const source: TransactionSource | null = hasBanking && hasMpesa
     ? preferredSource
     : hasBanking ? 'BANKING' : hasMpesa ? 'MPESA' : null;
 
@@ -83,11 +77,11 @@ export default function TransactionsPage() {
   const activeQuery = source === 'BANKING' ? bankQuery : mpesaQuery;
   const activeError = activeQuery.error;
 
-  if (subscription.isLoading) {
-    return <><PageHeader title="Transactions" description="Bank and M-PESA transaction history" /><Card sx={{ p: 2 }}>Loading your transaction access…</Card></>;
+  if (capabilitiesLoading) {
+    return <><PageHeader title="Transactions" description="Bank and M-PESA transaction history" /><Card sx={{ p: 2 }} aria-busy="true">Loading your transaction access…</Card></>;
   }
-  if (subscription.error) {
-    return <><PageHeader title="Transactions" description="Bank and M-PESA transaction history" /><Alert severity="error">Could not load your transaction entitlements.</Alert></>;
+  if (capabilitiesError) {
+    return <><PageHeader title="Transactions" description="Bank and M-PESA transaction history" /><Alert severity="error" role="alert">Could not load your transaction entitlements.</Alert></>;
   }
   if (!source) {
     return <><PageHeader title="Transactions" description="Bank and M-PESA transaction history" /><Alert severity="info">Banking or M-PESA access must be assigned to this client before transaction history is available.</Alert></>;

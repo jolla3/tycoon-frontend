@@ -3,20 +3,25 @@
  * Caches navigations and static assets for previously visited pages so a
  * full reload while offline can still open the app shell.
  *
+ * Static assets and navigations use separate caches:
+ *   pm-shell-static-v*  hashed JS/CSS/fonts and offline.html (kept across sign-out)
+ *   pm-shell-pages-v*   visited page HTML (purged on sign-out / identity change)
+ *
  * NEVER caches API responses (especially authenticated / financial data).
  * That belongs in IndexedDB via the app's cache layer.
  * NEVER caches POST/PATCH/PUT/DELETE responses.
  */
 
-const SHELL_CACHE = 'pm-shell-v1';
+const STATIC_CACHE = 'pm-shell-static-v2';
+const PAGES_CACHE = 'pm-shell-pages-v1';
 const OFFLINE_URL = '/offline.html';
 
-const PRECACHE = [OFFLINE_URL, '/', '/login'];
+const PRECACHE = [OFFLINE_URL];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
-      .open(SHELL_CACHE)
+      .open(STATIC_CACHE)
       .then((cache) => cache.addAll(PRECACHE))
       .then(() => self.skipWaiting())
       .catch(() => self.skipWaiting())
@@ -26,9 +31,19 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== SHELL_CACHE).map((k) => caches.delete(k)))
+      Promise.all(
+        keys
+          .filter((k) => k !== STATIC_CACHE && k !== PAGES_CACHE)
+          .map((k) => caches.delete(k))
+      )
     ).then(() => self.clients.claim())
   );
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data?.type === 'SKIP_WAITING') {
+    void self.skipWaiting();
+  }
 });
 
 function isApiRequest(url) {
@@ -38,10 +53,6 @@ function isApiRequest(url) {
   // Absolute API host (cross-origin) — still network-only
   if (url.hostname !== self.location.hostname) return true;
   return false;
-}
-
-function isMutation(request) {
-  return request.method !== 'GET' && request.method !== 'HEAD';
 }
 
 function isStaticAsset(url) {
@@ -66,18 +77,18 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  if (isApiRequest(url) || isMutation(request)) {
+  if (isApiRequest(url)) {
     return; // network-only for API
   }
 
-  // Navigations: network-first, fall back to cache, then offline.html
+  // Navigations: network-first, fall back to cached page, then offline.html
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request)
         .then((response) => {
           if (response.ok) {
             const copy = response.clone();
-            caches.open(SHELL_CACHE).then((cache) => cache.put(request, copy));
+            caches.open(PAGES_CACHE).then((cache) => cache.put(request, copy));
           }
           return response;
         })
@@ -94,16 +105,15 @@ self.addEventListener('fetch', (event) => {
   // Static assets: cache-first
   if (isStaticAsset(url)) {
     event.respondWith(
-      caches.match(request).then((cached) => {
-        if (cached) return cached;
-        return fetch(request).then((response) => {
-          if (response.ok) {
-            const copy = response.clone();
-            caches.open(SHELL_CACHE).then((cache) => cache.put(request, copy));
-          }
-          return response;
-        });
-      })
+      caches.open(STATIC_CACHE).then((cache) =>
+        cache.match(request).then((cached) => {
+          if (cached) return cached;
+          return fetch(request).then((response) => {
+            if (response.ok) cache.put(request, response.clone());
+            return response;
+          });
+        })
+      )
     );
   }
 });

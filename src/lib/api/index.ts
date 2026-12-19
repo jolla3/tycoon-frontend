@@ -18,3 +18,6 @@ export { houseTypesApi } from './house-types';
 export { subscriptionApi } from './subscription';
 export { bankConnectionsApi } from './bank-connections';
 export { mpesaCollectionApi } from './mpesa-collection';
+export { utilitiesApi } from './utilities';
+export { statementsApi } from './statements';
+export { notificationSettingsApi } from './notification-settings';
