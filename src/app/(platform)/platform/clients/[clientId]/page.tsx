@@ -15,7 +15,7 @@ import { ErrorState } from '@/components/feedback/error-state';
 import { EvidenceView } from '@/features/platform/evidence-view';
 import { ENTITLEMENT_REASON_TEXT, productsOf, subscriptionState } from '@/features/platform/subscription-state';
 import { ActiveChip, ProductChips } from '@/features/platform/product-chips';
-import { platformApi, type PlatformClientDetail, type PlatformPlan, type Product, type UpdateClientSubscriptionInput } from '@/lib/api/platform';
+import { platformApi, type PlatformClientDetail, type PlatformPlan, type Product, type RepairClientSubscriptionInput, type UpdateClientSubscriptionInput } from '@/lib/api/platform';
 import { platformKeys } from '@/lib/query/keys';
 import { dateFormat } from '@/lib/dates/period';
 import { BankingSetupPanel } from '@/features/banking/banking-setup-panel';
@@ -89,28 +89,82 @@ function SubscriptionTab({ client }: { client: PlatformClientDetail }) {
     setEndDate(sub.endDate ? sub.endDate.slice(0, 10) : '');
   }, [sub, client]);
 
+  const invalidateSubscriptionViews = () => {
+    qc.invalidateQueries({ queryKey: platformKeys.client(client._id) });
+    qc.invalidateQueries({ queryKey: platformKeys.clientsFamily() });
+    qc.invalidateQueries({ queryKey: ['platform', 'entitlements'] });
+    qc.invalidateQueries({ queryKey: platformKeys.overview() });
+    qc.invalidateQueries({ queryKey: platformKeys.diagnostics(client._id) });
+    qc.invalidateQueries({ queryKey: ['platform', 'subscriptions'] });
+  };
+
   const save = useMutation({
     mutationFn: (updates: UpdateClientSubscriptionInput) => platformApi.clients.updateSubscription(client._id, updates),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: platformKeys.client(client._id) });
-      qc.invalidateQueries({ queryKey: platformKeys.clientsFamily() });
-      qc.invalidateQueries({ queryKey: ['platform', 'entitlements'] });
-      qc.invalidateQueries({ queryKey: platformKeys.overview() });
-      qc.invalidateQueries({ queryKey: platformKeys.diagnostics(client._id) });
-      qc.invalidateQueries({ queryKey: ['platform', 'subscriptions'] });
-    },
+    onSuccess: invalidateSubscriptionViews,
   });
 
-  if (!sub) {
-    return (
-      <Alert severity="warning">
-        This client has no subscription record, so no products can be assigned. The backend can only update an existing subscription; it cannot create one from here. This needs a backend-side fix or data repair.
-      </Alert>
-    );
-  }
+  const repair = useMutation({
+    mutationFn: (input: RepairClientSubscriptionInput) => platformApi.clients.repairSubscription(client._id, input),
+    onSuccess: invalidateSubscriptionViews,
+  });
 
   const dateOrderInvalid = Boolean(startDate && endDate && endDate < startDate);
   const toggle = (p: Product) => setProducts((cur) => (cur.includes(p) ? cur.filter((x) => x !== p) : [...cur, p]));
+
+  function submitRepair() {
+    if (dateOrderInvalid) return;
+    const input: RepairClientSubscriptionInput = { plan, products };
+    if (startDate) input.startDate = startDate;
+    input.endDate = endDate || null;
+    repair.mutate(input);
+  }
+
+  if (!sub) {
+    return (
+      <Card sx={{ p: 2.5 }}>
+        <Stack spacing={2.5} sx={{ maxWidth: 520 }}>
+          <Stack direction="row" spacing={1} alignItems="center">
+            <Typography variant="subtitle1" fontWeight={600}>Repair missing subscription</Typography>
+            <Chip size="small" color="warning" variant="outlined" label="Missing" />
+          </Stack>
+          <Alert severity="warning">
+            This client has no subscription record, so no products can be assigned. A superadmin can create the missing
+            subscription below. The backend refuses this repair if a subscription already exists; use the normal update
+            form instead.
+          </Alert>
+          {repair.isError ? <Alert severity="error" role="alert">{(repair.error as Error).message}</Alert> : null}
+          {repair.isSuccess ? <Alert severity="success" role="status">Subscription created for this client.</Alert> : null}
+          <TextField select label="Plan" value={plan} onChange={(e) => setPlan(e.target.value as PlatformPlan)} disabled={repair.isPending}>
+            <MenuItem value="trial">Trial</MenuItem>
+            <MenuItem value="basic">Basic</MenuItem>
+            <MenuItem value="pro">Pro</MenuItem>
+          </TextField>
+          <Box>
+            <Typography variant="subtitle2">Products</Typography>
+            <FormGroup row>
+              <FormControlLabel control={<Checkbox checked={products.includes('BANKING')} onChange={() => toggle('BANKING')} disabled={repair.isPending} />} label="Banking" />
+              <FormControlLabel control={<Checkbox checked={products.includes('MPESA')} onChange={() => toggle('MPESA')} disabled={repair.isPending} />} label="M-PESA" />
+            </FormGroup>
+            <Typography variant="caption" color="text.secondary">
+              Products grant entitlement only; a repaired subscription without products still blocks banking and M-PESA surfaces.
+            </Typography>
+          </Box>
+          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
+            <TextField label="Start date" type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} InputLabelProps={{ shrink: true }} fullWidth disabled={repair.isPending} />
+            <TextField label="End date" type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} InputLabelProps={{ shrink: true }} fullWidth disabled={repair.isPending} error={dateOrderInvalid} helperText={dateOrderInvalid ? 'End date is before the start date.' : 'Leave blank for open-ended.'} />
+          </Stack>
+          <Box>
+            <Button variant="contained" onClick={submitRepair} disabled={repair.isPending || dateOrderInvalid}>
+              {repair.isPending ? 'Repairing…' : 'Create missing subscription'}
+            </Button>
+          </Box>
+          <Typography variant="caption" color="text.secondary">
+            This is an insert-only repair recorded in the audit log. It does not change subscription status or apply expiry.
+          </Typography>
+        </Stack>
+      </Card>
+    );
+  }
 
   function submit() {
     // Send only what changed; status is immutable and never sent.
@@ -313,7 +367,7 @@ export default function PlatformClientDetailPage() {
             description={data.owner?.email}
             actions={<ProductChips products={productsOf(data)} hasSubscription={subscriptionState(data) !== 'MISSING'} />}
           />
-          <Tabs value={tab} onChange={(_, v) => setTab(v)} variant="scrollable" scrollButtons="auto" sx={{ mb: 2 }}>
+          <Tabs value={tab} onChange={(_, v) => setTab(v)} variant="scrollable" scrollButtons="auto" sx={{ mb: 2, borderBottom: '1px solid', borderColor: 'divider' }}>
             {TABS.map((t) => (
               <Tab key={t} label={t} />
             ))}

@@ -97,9 +97,38 @@ export function DataTable<T>({ columns, rows, rowKey, isLoading, error, emptyIco
       </TableHead>
       <TableBody>
         {rows.map((row) => (
-          <TableRow key={rowKey(row)} hover={Boolean(onRowClick)} onClick={() => onRowClick?.(row)} sx={{ cursor: onRowClick ? 'pointer' : 'default' }}>
+          <TableRow
+            key={rowKey(row)}
+            hover={Boolean(onRowClick)}
+            onClick={() => onRowClick?.(row)}
+            tabIndex={onRowClick ? 0 : undefined}
+            onKeyDown={
+              onRowClick
+                ? (event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      onRowClick(row);
+                    }
+                  }
+                : undefined
+            }
+            sx={{
+              cursor: onRowClick ? 'pointer' : 'default',
+              ...(onRowClick
+                ? { '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: -2 } }
+                : {}),
+            }}
+          >
             {columns.map((c) => (
-              <TableCell key={c.key} align={c.align ?? 'left'}>
+              <TableCell
+                key={c.key}
+                align={c.align ?? 'left'}
+                sx={
+                  c.align === 'right'
+                    ? { fontFamily: '"IBM Plex Mono", monospace', fontVariantNumeric: 'tabular-nums' }
+                    : undefined
+                }
+              >
                 {c.render(row)}
               </TableCell>
             ))}

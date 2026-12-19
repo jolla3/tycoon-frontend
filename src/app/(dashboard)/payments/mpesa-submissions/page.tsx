@@ -23,6 +23,8 @@ import { useSession } from '@/features/auth/session-context';
 import { permissions } from '@/lib/permissions/permissions';
 import { useConnectivity } from '@/lib/sync/connectivity';
 import { estateKeys, mpesaKeys } from '@/lib/query/keys';
+import { ProductRouteGate } from '@/components/feedback/product-route-gate';
+import { MpesaOperationsCard } from '@/features/reports/operations-dashboard';
 
 const REVIEWABLE: SubmissionState[] = ['UNSUPPORTED', 'UNMATCHED', 'CONFLICTING', 'MANUAL_REVIEW'];
 
@@ -47,6 +49,18 @@ const REASON_COPY: Record<ReviewReasonCode, string> = {
 };
 
 export default function MpesaSubmissionsPage() {
+  return (
+    <ProductRouteGate
+      product="MPESA"
+      title="M-PESA submissions"
+      description="Tenant-submitted M-PESA messages awaiting review"
+    >
+      <MpesaSubmissionsContent />
+    </ProductRouteGate>
+  );
+}
+
+function MpesaSubmissionsContent() {
   const { user } = useSession();
   const { estates } = useVisibleEstates();
   const canManage = user ? permissions.canManageTenants(user.role) && user.role !== 'SUPER_ADMIN' : false;
@@ -88,6 +102,7 @@ export default function MpesaSubmissionsPage() {
   return (
     <>
       <PageHeader title="M-PESA submissions" description="Messages tenants pasted that need a decision. A submission is evidence, not a payment." />
+      <MpesaOperationsCard />
       <Card sx={{ p: 2, mb: 2 }}>
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5}>
           <Select size="small" displayEmpty value={estateId} onChange={(e) => setEstateId(e.target.value)} sx={{ minWidth: 180 }}>

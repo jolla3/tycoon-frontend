@@ -8,6 +8,8 @@ import type {
   ProvisionClientInput,
   ProvisionClientResult,
   UpdateClientSubscriptionInput,
+  RepairClientSubscriptionInput,
+  PlatformSubscriptionRepairResult,
   CreateMpesaProfileInput,
   ClientMpesaProfile,
   MpesaCallbackConfig,
@@ -27,6 +29,9 @@ export const clientsApi = {
   /** Updates an EXISTING subscription only; the backend cannot create a missing one. */
   updateSubscription: (clientId: string, updates: UpdateClientSubscriptionInput) =>
     apiClient.patch<PlatformSubscription>(`/platform/clients/${clientId}/subscription`, updates),
+  /** Creates the missing Subscription for this client; refused (409) when one already exists. */
+  repairSubscription: (clientId: string, input: RepairClientSubscriptionInput) =>
+    apiClient.post<PlatformSubscriptionRepairResult>(`/platform/clients/${clientId}/subscription/repair`, input),
   createMpesaProfile: (clientId: string, input: CreateMpesaProfileInput) =>
     apiClient.post<ClientMpesaProfile>(`/platform/clients/${clientId}/mpesa-profiles`, input),
   mpesaCallbackConfig: () => apiClient.get<MpesaCallbackConfig>('/platform/mpesa/callback-config'),

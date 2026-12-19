@@ -23,9 +23,22 @@ import { identityKeyFromUser } from '@/lib/session/local-session-marker';
 import { ProductEntitlementBlocked, isProductNotEntitled } from '@/components/feedback/product-entitlement-blocked';
 import { estateKeys } from '@/lib/query/keys';
 import { FreshnessBadge } from '@/components/data-display/freshness-badge';
+import { ProductRouteGate } from '@/components/feedback/product-route-gate';
 import type { BankTransaction } from '@/types/api';
 
 export default function UnmatchedTransactionsPage() {
+  return (
+    <ProductRouteGate
+      product="BANKING"
+      title="Unmatched Transactions"
+      description="Bank credits awaiting assignment"
+    >
+      <UnmatchedTransactionsContent />
+    </ProductRouteGate>
+  );
+}
+
+function UnmatchedTransactionsContent() {
   const { user } = useSession();
   const identity = user ? identityKeyFromUser(user) : 'anon';
   const { data, isLoading, error, freshness, cachedAt } = useCachedQuery(

@@ -8,7 +8,7 @@
 // success, error-dismiss and close. It is never put in React Query state,
 // IndexedDB, URLs, logs or telemetry. Account numbers are never displayed in
 // full; the backend only returns a masked hint.
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Card, Grid, Typography, Stack, Button, Chip, Alert, Dialog, DialogTitle, DialogContent, DialogActions,
@@ -20,6 +20,7 @@ import { CardSkeleton } from '@/components/feedback/card-skeleton';
 import { ErrorState } from '@/components/feedback/error-state';
 import { EmptyState } from '@/components/feedback/empty-state';
 import { ProductEntitlementBlocked, isProductNotEntitled } from '@/components/feedback/product-entitlement-blocked';
+import { ConfirmDialog } from '@/components/feedback/confirm-dialog';
 import { ConnectionStatusChip } from '@/components/data-display/status-chip';
 import { bankingApi, type RegisterBankAccountInput } from '@/lib/api/banking';
 import { bankConnectionsApi, type BankConnection, type CoopCredentialMaterial } from '@/lib/api/bank-connections';
@@ -45,7 +46,7 @@ function useCanReach() {
   return c.state === 'online' || c.state === 'syncing' || c.state === 'sync-error';
 }
 
-export function BankingSetupPanel({ clientId, canManage: manageOverride }: { clientId?: string; canManage?: boolean }) {
+export function BankingSetupPanel({ clientId, canManage: manageOverride, headerSlot }: { clientId?: string; canManage?: boolean; headerSlot?: ReactNode }) {
   const { user } = useSession();
   const canManage = manageOverride ?? (user ? permissions.canManageBanking(user.role) : false);
   const estatesQuery = useQuery({
@@ -89,6 +90,8 @@ export function BankingSetupPanel({ clientId, canManage: manageOverride }: { cli
           ) : null
         }
       />
+
+      {headerSlot}
 
       <Typography variant="h6" sx={{ mb: 1 }}>Connections</Typography>
       {connections.isLoading ? <CardSkeleton lines={2} /> : null}
@@ -134,6 +137,7 @@ function ConnectionCard({ connection, canManage, clientId }: { connection: BankC
   const qc = useQueryClient();
   const canReach = useCanReach();
   const [reauthOpen, setReauthOpen] = useState(false);
+  const [confirmDisconnectOpen, setConfirmDisconnectOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const meta = CONNECTION_STATUS[connection.status] ?? { label: connection.status, color: 'default' as const };
 
@@ -168,14 +172,25 @@ function ConnectionCard({ connection, canManage, clientId }: { connection: BankC
             size="small"
             color="warning"
             disabled={!canReach || disconnect.isPending}
-            onClick={() => {
-              if (window.confirm('Disconnect this bank connection? Accounts under it stop syncing until a new connection is registered.')) disconnect.mutate();
-            }}
+            onClick={() => setConfirmDisconnectOpen(true)}
           >
             {disconnect.isPending ? 'Disconnecting…' : 'Disconnect'}
           </Button>
         </Stack>
       ) : null}
+      <ConfirmDialog
+        open={confirmDisconnectOpen}
+        title="Disconnect bank connection?"
+        description="Accounts under this connection stop syncing until a new connection is registered."
+        confirmLabel="Disconnect connection"
+        color="warning"
+        confirming={disconnect.isPending}
+        onConfirm={() => {
+          setConfirmDisconnectOpen(false);
+          disconnect.mutate();
+        }}
+        onClose={() => setConfirmDisconnectOpen(false)}
+      />
       {reauthOpen ? <CredentialDialog title="Re-authorize connection" submitLabel="Re-authorize" onClose={() => setReauthOpen(false)} clientId={clientId} submit={(m) => bankConnectionsApi.reauthorize(connection.id, m, clientId)} /> : null}
     </Card>
   );

@@ -10,5 +10,6 @@ export function FreshnessBadge({ freshness, cachedAt }: { freshness: DataFreshne
   if (freshness === 'refreshing') return <Chip size="small" label="Refreshing…" color="info" variant="outlined" />;
   if (freshness === 'cached') return <Chip size="small" label={`Cached${cachedAt ? ` · ${dateFormat(cachedAt, 'HH:mm')}` : ''}`} color="default" variant="outlined" />;
   if (freshness === 'stale') return <Chip size="small" label={`Stale${cachedAt ? ` · since ${dateFormat(cachedAt, 'DD MMM, HH:mm')}` : ''}`} color="warning" variant="outlined" />;
+  if (freshness === 'unavailable') return <Chip size="small" label="Not available" color="default" variant="outlined" />;
   return null;
 }

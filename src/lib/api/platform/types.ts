@@ -254,6 +254,23 @@ export interface UpdateClientSubscriptionInput {
   endDate?: string | null;
 }
 
+/** Superadmin repair of a MISSING subscription only. Refused with 409 if one exists. */
+export interface RepairClientSubscriptionInput {
+  plan?: PlatformPlan;
+  products?: Product[];
+  startDate?: string;
+  endDate?: string | null;
+}
+
+export interface PlatformSubscriptionRepairResult extends PlatformSubscription {
+  id: string;
+  clientId: string;
+  plan: PlatformPlan | string;
+  status: string;
+  products: Product[];
+  repaired: true;
+}
+
 export interface PlatformOverview {
   totalClients: number;
   activeClients: number;

@@ -1,5 +1,5 @@
 import { apiClient, type QueryValue } from './client';
-import type { Paginated, Payment } from '@/types/api';
+import type { Paginated, Payment, PaymentOrigin } from '@/types/api';
 
 export type TenderMethod = 'CASH' | 'MPESA' | 'BANK_TRANSFER' | 'CHEQUE' | 'OTHER';
 
@@ -138,9 +138,89 @@ export interface ManualPaymentResult {
   tenant?: { _id: string; name: string; phone?: string } | null;
 }
 
+export type MoneyInSort = 'NEWEST' | 'OLDEST' | 'AMOUNT_DESC' | 'AMOUNT_ASC';
+export type MoneyInAllocationFilter = 'ALL' | 'ALLOCATED' | 'PARTIAL' | 'UNALLOCATED' | 'UNKNOWN';
+export type MoneyInReconciliationFilter = 'ALL' | 'VERIFIED' | 'EXCEPTIONS';
+
+export interface MoneyInQuery {
+  page?: number;
+  limit?: number;
+  houseId?: string;
+  tenantId?: string;
+  estateId?: string;
+  /** Canonical receipt source filter. CREDIT applications are never listed as receipts. */
+  origin?: Exclude<PaymentOrigin, 'CREDIT'>;
+  tenderMethod?: TenderMethod;
+  search?: string;
+  sort?: MoneyInSort;
+  allocation?: MoneyInAllocationFilter;
+  reconciliation?: MoneyInReconciliationFilter;
+  period?: string;
+  startDate?: string;
+  endDate?: string;
+}
+
+export interface PaymentBreakdownRow {
+  key: string;
+  label: string;
+  count: number;
+  receivedCents: number;
+  receiptAppliedCents: number;
+  creditAppliedCents: number;
+  newCreditCents: number;
+  dimension?: string;
+}
+
+export interface PaymentListSummary {
+  receiptCount: number;
+  receivedCents: number;
+  receiptAppliedCents: number;
+  creditAppliedCents: number;
+  newCreditCents: number;
+  allocationComplete: boolean;
+  knownAllocationRows: number;
+  exceptionCount: number;
+  note: string;
+  charges: {
+    period: string;
+    chargeCount: number;
+    billedCents: number;
+    paidCents: number;
+    outstandingCents: number;
+    openChargeCount: number;
+    openOutstandingCents: number;
+    overdueCents: number;
+  };
+}
+
+export interface PaymentListResponse extends Paginated<Payment> {
+  summary?: PaymentListSummary;
+  breakdowns?: {
+    bySource: PaymentBreakdownRow[];
+    byStatus: PaymentBreakdownRow[];
+    byTenderMethod: PaymentBreakdownRow[];
+    byAllocation: PaymentBreakdownRow[];
+    exceptions: {
+      count: number;
+      legacyRows: number;
+      amountInconsistentRows: number;
+      filter: string;
+    };
+  };
+  appliedFilters?: {
+    origin: Exclude<PaymentOrigin, 'CREDIT'> | null;
+    tenderMethod: TenderMethod | null;
+    search: string | null;
+    sort: MoneyInSort;
+    allocation: MoneyInAllocationFilter;
+    reconciliation: MoneyInReconciliationFilter;
+    period: string;
+  };
+}
+
 export const paymentsApi = {
-  list: (query: { page?: number; limit?: number; houseId?: string; tenantId?: string; estateId?: string } = {}) =>
-    apiClient.get<Paginated<Payment>>('/payments', query as Record<string, QueryValue>),
+  list: (query: MoneyInQuery = {}) =>
+    apiClient.get<PaymentListResponse>('/payments', query as Record<string, QueryValue>),
   manualOptions: (query: {
     houseId: string; period?: string; page?: number; limit?: number; search?: string;
     eligiblePage?: number; eligibleLimit?: number; eligibleSearch?: string;

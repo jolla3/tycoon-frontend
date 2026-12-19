@@ -42,24 +42,12 @@ export function RequireSession({ children }: { children: React.ReactNode }) {
     );
   }
 
-  // Offline with a prior session marker: do not pretend server auth is valid.
+  // Offline with a prior session marker: render the app shell read-only so
+  // previously loaded pages can show clearly-labelled cached data. Live auth
+  // is NOT claimed — AppShell shows an unverified-session banner, every write
+  // still requires connectivity, and /auth/me is retried for revalidation.
   if (hasConnectionProblem && offlineShellMarker) {
-    return (
-      <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', gap: 2, p: 3, maxWidth: 480, mx: 'auto' }}>
-        <Alert severity="warning" sx={{ width: '100%' }}>
-          You previously signed in as {offlineShellMarker.name} ({offlineShellMarker.email}). The server cannot be reached, so this session cannot be confirmed.
-        </Alert>
-        <Typography color="text.secondary" align="center">
-          Re-authentication requires an internet connection. Previously synchronized information may still be available on pages you already opened.
-        </Typography>
-        <Button variant="contained" onClick={refetch}>
-          Retry connection
-        </Button>
-        <Button variant="text" onClick={() => router.replace('/login')}>
-          Go to sign in
-        </Button>
-      </Box>
-    );
+    return <>{children}</>;
   }
 
   if (hasConnectionProblem) {

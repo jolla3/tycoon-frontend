@@ -22,7 +22,7 @@ export function ServiceWorkerRegistration() {
 
     let cancelled = false;
     void navigator.serviceWorker
-      .register('/sw.js', { scope: '/' })
+      .register('/sw.js', { scope: '/', updateViaCache: 'none' })
       .then((reg) => {
         if (cancelled) return;
         // Prefer the latest worker when a new one is waiting.

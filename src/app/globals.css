@@ -9,6 +9,18 @@ body {
   margin: 0;
   padding: 0;
   background: #f4f6f8;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Visible keyboard focus that is never suppressed by component resets. */
+:focus-visible {
+  outline: 2px solid #006494;
+  outline-offset: 2px;
+}
+
+/* Skip link reaches the main landmark without leaving a focus ring hole. */
+main:focus {
+  outline: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

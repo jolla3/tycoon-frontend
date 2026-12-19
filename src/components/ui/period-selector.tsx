@@ -29,7 +29,14 @@ export function PeriodSelector() {
 
   return (
     <Box>
-      <Select size="small" value={period.preset === 'custom' ? '' : period.preset} onChange={handleChange} displayEmpty sx={{ minWidth: 160, bgcolor: 'background.paper' }}>
+      <Select
+        size="small"
+        value={period.preset === 'custom' ? '' : period.preset}
+        onChange={handleChange}
+        displayEmpty
+        inputProps={{ 'aria-label': 'Reporting period' }}
+        sx={{ minWidth: 160, bgcolor: 'background.paper' }}
+      >
         {period.preset === 'custom' && <MenuItem value="">Custom Range</MenuItem>}
         {PRESETS.map((p) => (
           <MenuItem key={p.value} value={p.value}>

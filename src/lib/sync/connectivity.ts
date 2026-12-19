@@ -12,12 +12,46 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { getApiHealthUrl } from '@/lib/api/client';
-import { pendingCount, permanentlyFailedCount, processQueue, retryAllFailed } from './sync-queue';
+import { readLocalSessionMarker } from '@/lib/session/local-session-marker';
+import { deriveConnectivityState, type ConnectivityState } from './connectivity-state';
+import {
+  conflictCount,
+  permanentlyFailedCount,
+  pendingCount,
+  processQueue,
+  QUEUE_CHANGED_EVENT,
+  retryAllFailed,
+  retryConflicts,
+  succeededCount,
+} from './sync-queue';
 
-export type ConnectivityState = 'online' | 'offline' | 'degraded' | 'syncing' | 'sync-error';
+export type { ConnectivityState } from './connectivity-state';
 
 const HEALTH_TIMEOUT_MS = 8_000;
 const HEALTH_CHECK_INTERVAL_MS = 30_000;
+const LAST_SYNC_KEY_PREFIX = 'pm.sync.lastSuccessfulAt.v1:';
+
+export function lastSyncStorageKey(): string {
+  return `${LAST_SYNC_KEY_PREFIX}${readLocalSessionMarker()?.identityKey ?? 'anonymous'}`;
+}
+
+function readPersistedLastSync(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.localStorage.getItem(lastSyncStorageKey());
+  } catch {
+    return null;
+  }
+}
+
+function persistLastSync(at: string) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(lastSyncStorageKey(), at);
+  } catch {
+    // storage unavailable — timestamp remains in memory for this session
+  }
+}
 
 async function pingHealth(): Promise<boolean> {
   const controller = new AbortController();
@@ -43,10 +77,13 @@ export interface ConnectivityInfo {
   state: ConnectivityState;
   pendingSyncCount: number;
   permanentlyFailedCount: number;
+  conflictSyncCount: number;
+  succeededSyncCount: number;
   lastSyncedAt: string | null;
   lastSyncError: string | null;
   retrySync: () => void;
   retryFailed: () => void;
+  retryConflicts: () => void;
 }
 
 export function useConnectivity(): ConnectivityInfo {
@@ -54,18 +91,28 @@ export function useConnectivity(): ConnectivityInfo {
   const [reachable, setReachable] = useState(true);
   const [pending, setPending] = useState(0);
   const [permanentlyFailed, setPermanentlyFailed] = useState(0);
+  const [conflicts, setConflicts] = useState(0);
+  const [succeeded, setSucceeded] = useState(0);
   const [isSyncing, setIsSyncing] = useState(false);
-  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(() => readPersistedLastSync());
   const [lastSyncError, setLastSyncError] = useState<string | null>(null);
   const mounted = useRef(true);
   const syncingRef = useRef(false);
 
   async function refreshCounts() {
     try {
-      const [p, f] = await Promise.all([pendingCount(), permanentlyFailedCount()]);
+      const [p, pf, cf, ok] = await Promise.all([
+        pendingCount(),
+        permanentlyFailedCount(),
+        conflictCount(),
+        succeededCount(),
+      ]);
       if (mounted.current) {
         setPending(p);
-        setPermanentlyFailed(f);
+        setPermanentlyFailed(pf);
+        setConflicts(cf);
+        setSucceeded(ok);
+        setLastSyncedAt(readPersistedLastSync());
       }
     } catch {
       // storage unavailable — treat as zero rather than blocking the UI
@@ -74,20 +121,28 @@ export function useConnectivity(): ConnectivityInfo {
 
   async function runSync() {
     if (syncingRef.current) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
     syncingRef.current = true;
     setIsSyncing(true);
     try {
       const outcome = await processQueue();
       if (!mounted.current) return;
-      if (outcome.failed > 0 || outcome.permanentlyFailed > 0) {
+      if (outcome.failed > 0 || outcome.permanentlyFailed > 0 || outcome.conflicts > 0) {
         setLastSyncError(
-          outcome.permanentlyFailed > 0
-            ? `${outcome.permanentlyFailed} change(s) could not be synchronized after several attempts.`
-            : `${outcome.failed} change(s) could not be synchronized — will retry automatically.`
+          outcome.conflicts > 0
+            ? `${outcome.conflicts} change(s) need review before they can be synchronized.`
+            : outcome.permanentlyFailed > 0
+              ? `${outcome.permanentlyFailed} change(s) could not be synchronized after several attempts.`
+              : `${outcome.failed} change(s) could not be synchronized — will retry automatically.`
         );
-      } else {
+      } else if (outcome.processed > 0) {
+        const at = new Date().toISOString();
         setLastSyncError(null);
-        if (outcome.processed > 0) setLastSyncedAt(new Date().toISOString());
+        setLastSyncedAt(at);
+        persistLastSync(at);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('pm:sync-succeeded', { detail: { at, succeeded: outcome.succeeded } }));
+        }
       }
     } finally {
       syncingRef.current = false;
@@ -96,9 +151,14 @@ export function useConnectivity(): ConnectivityInfo {
     }
   }
 
-  /** "Retry now": resurrects permanently-failed items back to pending, THEN runs the queue — this is the one manual escape hatch out of the terminal state. */
+  /** "Retry now": resurrects permanently-failed items back to pending, THEN runs the queue. */
   async function runRetryFailed() {
     await retryAllFailed();
+    await runSync();
+  }
+
+  async function runRetryConflicts() {
+    await retryConflicts();
     await runSync();
   }
 
@@ -109,26 +169,39 @@ export function useConnectivity(): ConnectivityInfo {
 
     const goOnline = () => {
       setBrowserOnline(true);
-      pingHealth().then(setReachable);
+      pingHealth().then((ok) => {
+        setReachable(ok);
+        if (ok) void runSync();
+      });
     };
     const goOffline = () => setBrowserOnline(false);
+    const onQueueChanged = () => {
+      void refreshCounts();
+    };
     window.addEventListener('online', goOnline);
     window.addEventListener('offline', goOffline);
+    window.addEventListener(QUEUE_CHANGED_EVENT, onQueueChanged);
 
     const healthInterval = setInterval(async () => {
       if (!navigator.onLine) return;
       const ok = await pingHealth();
       if (mounted.current) setReachable(ok);
+      if (ok) void runSync();
     }, HEALTH_CHECK_INTERVAL_MS);
 
-    pingHealth().then(setReachable);
+    pingHealth().then((ok) => {
+      if (mounted.current) setReachable(ok);
+      if (ok) void runSync();
+    });
 
     return () => {
       mounted.current = false;
       window.removeEventListener('online', goOnline);
       window.removeEventListener('offline', goOffline);
+      window.removeEventListener(QUEUE_CHANGED_EVENT, onQueueChanged);
       clearInterval(healthInterval);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Whenever we regain real reachability, drain the queue automatically.
@@ -137,20 +210,25 @@ export function useConnectivity(): ConnectivityInfo {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [browserOnline, reachable]);
 
-  let state: ConnectivityState;
-  if (!browserOnline) state = 'offline';
-  else if (!reachable) state = 'degraded'; // device thinks it's online, but the API isn't answering
-  else if (isSyncing) state = 'syncing';
-  else if (lastSyncError || permanentlyFailed > 0) state = 'sync-error';
-  else state = 'online';
+  const state = deriveConnectivityState({
+    browserOnline,
+    reachable,
+    isSyncing,
+    hasSyncError: Boolean(lastSyncError),
+    permanentlyFailedCount: permanentlyFailed,
+    conflictCount: conflicts,
+  });
 
   return {
     state,
     pendingSyncCount: pending,
     permanentlyFailedCount: permanentlyFailed,
+    conflictSyncCount: conflicts,
+    succeededSyncCount: succeeded,
     lastSyncedAt,
     lastSyncError,
     retrySync: () => void runSync(),
     retryFailed: () => void runRetryFailed(),
+    retryConflicts: () => void runRetryConflicts(),
   };
 }

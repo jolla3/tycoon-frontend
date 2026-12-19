@@ -6,19 +6,19 @@ import { UNAVAILABLE } from '@/lib/formatting/currency';
 /** A labelled figure with an optional qualifier. Never coerces missing values to zero. */
 export function MetricCard({ label, value, caveat, loading = false, minWidth = 160 }: { label: string; value: ReactNode; caveat?: string | null; loading?: boolean; minWidth?: number }) {
   return (
-    <Card sx={{ p: 1.5, minWidth }}>
-      <Typography variant="caption" color="text.secondary">
+    <Card sx={{ p: 1.75, minWidth, height: '100%', display: 'flex', flexDirection: 'column', gap: 0.25 }}>
+      <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.4 }}>
         {label}
       </Typography>
       {loading ? (
         <Skeleton width={90} />
       ) : (
-        <Typography fontWeight={600} component="div">
+        <Typography fontWeight={600} component="div" sx={{ fontSize: '1.0625rem', letterSpacing: '-0.01em' }}>
           {value}
         </Typography>
       )}
       {caveat && !loading ? (
-        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', maxWidth: 220 }}>
+        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', maxWidth: 240, lineHeight: 1.4 }}>
           {caveat}
         </Typography>
       ) : null}

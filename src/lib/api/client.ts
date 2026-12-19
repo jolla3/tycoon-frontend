@@ -90,6 +90,17 @@ function getCsrfToken(): string | null {
 
 export type QueryValue = string | number | boolean | undefined | null;
 
+// Global session-expiry seam. The API client is outside React, so the
+// SessionProvider registers a handler that clears local state and routes to
+// /login. Keeping the handler here ensures every authenticated request family
+// (not just /auth/me) behaves the same when a session expires mid-use.
+type UnauthorizedHandler = (error: ApiError) => void;
+let unauthorizedHandler: UnauthorizedHandler | null = null;
+
+export function setUnauthorizedHandler(handler: UnauthorizedHandler | null): void {
+  unauthorizedHandler = handler;
+}
+
 type RequestOptions = {
   method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
   body?: unknown;
@@ -164,6 +175,33 @@ function buildUrl(path: string, query?: RequestOptions['query']): string {
     : url.pathname + url.search;
 }
 
+/**
+ * Human-readable error text for UI alerts, including actionable dependency
+ * guidance for V2 billing index unavailability (503). Never exposes raw
+ * provider internals or invents success.
+ */
+export function apiErrorMessage(error: unknown, fallback: string): string {
+  if (error instanceof ApiError) {
+    if (error.code === 'V2_BILLING_INDEXES_UNAVAILABLE') {
+      const details = error.details as {
+        reason?: string;
+        missing?: string[];
+        remediation?: { preflightCommand?: string; command?: string; note?: string };
+      } | undefined;
+      const parts = [error.message || fallback];
+      if (details?.missing?.length) parts.push(`Missing indexes: ${details.missing.join(', ')}.`);
+      if (details?.remediation?.note) parts.push(details.remediation.note);
+      if (details?.remediation?.preflightCommand) {
+        parts.push(`Read-only preflight: ${details.remediation.preflightCommand}`);
+      }
+      return parts.join(' ');
+    }
+    return error.message || fallback;
+  }
+  if (error instanceof Error) return error.message || fallback;
+  return fallback;
+}
+
 /** Shape every controller in the backend returns (apiResponse.js). */
 interface BackendEnvelope<T> {
   success: boolean;
@@ -220,10 +258,20 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   if (!response.ok || payload?.success === false) {
     const code = payload?.error?.code ?? `HTTP_${response.status}`;
     const message = payload?.error?.message ?? payload?.message ?? 'Something went wrong. Please try again.';
-    throw new ApiError(message, code, response.status, payload?.error?.details);
+    const error = new ApiError(message, code, response.status, payload?.error?.details);
+    // A 401 from login is an invalid credential, not an expired session.
+    if (response.status === 401 && path !== '/auth/login') unauthorizedHandler?.(error);
+    throw error;
   }
 
-  return payload?.data as T;
+  // 2xx responses must carry the documented envelope. Returning `undefined as T`
+  // for a malformed/unexpected body would let downstream screens render blank
+  // financial data as if it were authoritative.
+  if (!payload || payload.success !== true || !Object.prototype.hasOwnProperty.call(payload, 'data')) {
+    throw new ApiError('The server returned an unexpected response.', 'INVALID_RESPONSE', response.status);
+  }
+
+  return payload.data as T;
 }
 
 /**
@@ -270,7 +318,10 @@ export async function publicRequest<T>(path: string, body: unknown, signal?: Abo
     const code = payload?.error?.code ?? `HTTP_${response.status}`;
     throw new ApiError('The request could not be completed.', code, response.status);
   }
-  return { status: response.status, data: payload?.data };
+  if (!payload || payload.success !== true || !Object.prototype.hasOwnProperty.call(payload, 'data')) {
+    throw new ApiError('The server returned an unexpected response.', 'INVALID_RESPONSE', response.status);
+  }
+  return { status: response.status, data: payload.data };
 }
 
 export const apiClient = {

@@ -51,7 +51,7 @@ export default function LoginPage() {
         <Button component={Link} href="/" variant="text" size="small" sx={{ mb: 2, color: '#023E8A', alignSelf: 'flex-start' }}>
           ← Back to home
         </Button>
-        <Typography variant="h5" gutterBottom>
+        <Typography variant="h5" component="h1" gutterBottom>
           {appConfig.name}
         </Typography>
         <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
